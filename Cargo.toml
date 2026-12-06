@@ -39,6 +39,9 @@ embedded-io-async = { version = "0.7", optional = true }
 mk20d5 = { package = "mk20d5-pac", version = "0.1.1", optional = true }
 mk20d7 = { package = "mk20d7-pac", version = "0.1.1", optional = true }
 
+embassy-time-driver = { version = "0.2.2", optional = true, features = ["tick-hz-1_000_000"] }
+embassy-time-queue-utils = { version = "0.3.2", optional = true }
+
 [features]
 default = ["mk20d7"]
 mk20d5 = ["dep:mk20d5"]
@@ -47,5 +50,6 @@ rt = ["cortex-m-rt", "mk20d5?/rt", "mk20d7?/rt"]
 defmt = ["dep:defmt"]
 critical-section = ["mk20d5?/critical-section", "mk20d7?/critical-section"]
 async = ["dep:embassy-sync", "dep:embedded-hal-async", "dep:embedded-io-async"]
+embassy-time = ["dep:embassy-time-driver", "dep:embassy-time-queue-utils"]
 # USB: 4 endpoints in place of 16 (USB RAM 1,152 B in place of 4,608 B).
 usb-endpoints-4 = []

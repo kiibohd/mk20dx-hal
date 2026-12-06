@@ -282,3 +282,6 @@ mod async_impl {
 
 #[cfg(feature = "async")]
 pub use async_impl::{on_pit0_interrupt, on_pit1_interrupt, on_pit2_interrupt, on_pit3_interrupt};
+
+#[cfg(feature = "embassy-time")]
+pub mod embassy;
