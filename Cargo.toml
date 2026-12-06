@@ -41,6 +41,8 @@ mk20d7 = { package = "mk20d7-pac", version = "0.1.1", optional = true }
 
 embassy-time = { version = "0.5", optional = true }
 embassy-usb-driver = { version = "0.2.2", optional = true }
+embassy-time-driver = { version = "0.2.2", optional = true, features = ["tick-hz-1_000_000"] }
+embassy-time-queue-utils = { version = "0.3.2", optional = true }
 
 [features]
 default = ["mk20d7"]
@@ -52,5 +54,6 @@ critical-section = ["mk20d5?/critical-section", "mk20d7?/critical-section"]
 async = ["dep:embassy-sync", "dep:embedded-hal-async", "dep:embedded-io-async"]
 embassy-uart-dma = ["async", "dep:embassy-time"]
 embassy-usb = ["dep:embassy-usb-driver", "dep:embassy-sync"]
+embassy-time = ["dep:embassy-time-driver", "dep:embassy-time-queue-utils"]
 # USB: 4 endpoints in place of 16 (USB RAM 1,152 B in place of 4,608 B).
 usb-endpoints-4 = []
