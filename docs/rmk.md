@@ -25,10 +25,11 @@ and PIT3 remain available for board use.
 | eDMA | `embassy/dma` | Dispatch each reserved channel vector to `dma::on_dma_interrupt(channel)`. Bind and unmask `DMA_Error` with `dma::on_dma_error_interrupt()`. |
 
 Bind `USB0` to `usb::embassy::on_interrupt()` before constructing the USB
-driver. USB attach, reset, suspend, and resume from host activity are supported.
-Remote wakeup signaling is unsupported. The HAL USB driver serves full-speed
-bulk and interrupt endpoints, with a dedicated endpoint number for each
-direction.
+driver. The driver handles attach, reset, suspend, host-initiated resume,
+and device-initiated remote wakeup. RMK advertises remote wakeup and can use
+it after the host has armed it. Keep the configured USB and core clocks
+running during suspend. The HAL USB driver serves full-speed bulk and
+interrupt endpoints, with a dedicated endpoint number for each direction.
 
 Use the keyboard's application linker layout when building for a factory
 bootloader. The HAL's bundled linker layout starts at flash address zero.
