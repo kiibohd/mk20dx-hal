@@ -192,6 +192,9 @@ impl<const PORT: char, const N: u8, TYPE> embedded_hal::digital::StatefulOutputP
 
 mod sealed_pins {
     pub trait Sealed {}
+    pub trait I2cPin: Sealed {
+        fn configure(&self);
+    }
 }
 
 // UART pin traits
@@ -288,39 +291,67 @@ impl sealed_pins::Sealed for Pin<'E', 3, Alternate<2>> {}
 #[cfg(feature = "mk20d7")]
 impl Spi1MisoPin for Pin<'E', 3, Alternate<2>> {}
 
+impl<const PORT: char, const N: u8> Pin<PORT, N, Alternate<2>> {
+    fn configure_i2c(&self) {
+        self.port().pcr(N as usize).modify(|_, w| {
+            w.ode().enabled().pe().disabled().dse().high().sre().slow().isf()._0()
+        });
+    }
+}
+
 // I2C pin traits
 
 /// Valid SCL pin for I2C0 (ALT2: PB0, PB2).
-pub trait I2c0SclPin: sealed_pins::Sealed {}
+pub trait I2c0SclPin: sealed_pins::I2cPin {}
 /// Valid SDA pin for I2C0 (ALT2: PB1, PB3).
-pub trait I2c0SdaPin: sealed_pins::Sealed {}
+pub trait I2c0SdaPin: sealed_pins::I2cPin {}
 
 impl sealed_pins::Sealed for Pin<'B', 0, Alternate<2>> {}
 impl I2c0SclPin for Pin<'B', 0, Alternate<2>> {}
+impl sealed_pins::I2cPin for Pin<'B', 0, Alternate<2>> {
+    fn configure(&self) { self.configure_i2c(); }
+}
 impl sealed_pins::Sealed for Pin<'B', 2, Alternate<2>> {}
 impl I2c0SclPin for Pin<'B', 2, Alternate<2>> {}
+impl sealed_pins::I2cPin for Pin<'B', 2, Alternate<2>> {
+    fn configure(&self) { self.configure_i2c(); }
+}
 
 impl sealed_pins::Sealed for Pin<'B', 1, Alternate<2>> {}
 impl I2c0SdaPin for Pin<'B', 1, Alternate<2>> {}
+impl sealed_pins::I2cPin for Pin<'B', 1, Alternate<2>> {
+    fn configure(&self) { self.configure_i2c(); }
+}
 impl sealed_pins::Sealed for Pin<'B', 3, Alternate<2>> {}
 impl I2c0SdaPin for Pin<'B', 3, Alternate<2>> {}
+impl sealed_pins::I2cPin for Pin<'B', 3, Alternate<2>> {
+    fn configure(&self) { self.configure_i2c(); }
+}
 
 /// Valid SCL pin for I2C1 (ALT2: PC10, mk20d7 only).
 #[cfg(feature = "mk20d7")]
-pub trait I2c1SclPin: sealed_pins::Sealed {}
+pub trait I2c1SclPin: sealed_pins::I2cPin {}
 /// Valid SDA pin for I2C1 (ALT2: PC11, mk20d7 only).
 #[cfg(feature = "mk20d7")]
-pub trait I2c1SdaPin: sealed_pins::Sealed {}
+pub trait I2c1SdaPin: sealed_pins::I2cPin {}
 
 #[cfg(feature = "mk20d7")]
 impl sealed_pins::Sealed for Pin<'C', 10, Alternate<2>> {}
 #[cfg(feature = "mk20d7")]
 impl I2c1SclPin for Pin<'C', 10, Alternate<2>> {}
+#[cfg(feature = "mk20d7")]
+impl sealed_pins::I2cPin for Pin<'C', 10, Alternate<2>> {
+    fn configure(&self) { self.configure_i2c(); }
+}
 
 #[cfg(feature = "mk20d7")]
 impl sealed_pins::Sealed for Pin<'C', 11, Alternate<2>> {}
 #[cfg(feature = "mk20d7")]
 impl I2c1SdaPin for Pin<'C', 11, Alternate<2>> {}
+#[cfg(feature = "mk20d7")]
+impl sealed_pins::I2cPin for Pin<'C', 11, Alternate<2>> {
+    fn configure(&self) { self.configure_i2c(); }
+}
 
 // FTM channel pin traits
 
