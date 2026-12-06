@@ -360,3 +360,33 @@ impl NorFlash for Flash {
         Ok(())
     }
 }
+
+/// Each operation runs synchronously when polled. The MK20 cannot fetch
+/// instructions from program flash while a program or erase command is active,
+/// so the same RAM trampoline and interrupt masking apply to both interfaces.
+#[cfg(feature = "embassy-flash")]
+impl embedded_storage_async::nor_flash::ReadNorFlash for Flash {
+    const READ_SIZE: usize = <Self as ReadNorFlash>::READ_SIZE;
+
+    async fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), FlashError> {
+        ReadNorFlash::read(self, offset, bytes)
+    }
+
+    fn capacity(&self) -> usize {
+        ReadNorFlash::capacity(self)
+    }
+}
+
+#[cfg(feature = "embassy-flash")]
+impl embedded_storage_async::nor_flash::NorFlash for Flash {
+    const WRITE_SIZE: usize = <Self as NorFlash>::WRITE_SIZE;
+    const ERASE_SIZE: usize = <Self as NorFlash>::ERASE_SIZE;
+
+    async fn erase(&mut self, from: u32, to: u32) -> Result<(), FlashError> {
+        NorFlash::erase(self, from, to)
+    }
+
+    async fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), FlashError> {
+        NorFlash::write(self, offset, bytes)
+    }
+}
