@@ -30,6 +30,7 @@ nb = "1.1"
 fugit = "0.6"
 
 embedded-storage = "0.3"
+embedded-storage-async = { version = "0.4", optional = true }
 usb-device = "0.3"
 defmt = { version = "1", optional = true }
 embassy-sync = { version = "0.8", optional = true }
@@ -55,5 +56,6 @@ async = ["dep:embassy-sync", "dep:embedded-hal-async", "dep:embedded-io-async"]
 embassy-uart-dma = ["async", "dep:embassy-time"]
 embassy-usb = ["dep:embassy-usb-driver", "dep:embassy-sync"]
 embassy-time = ["dep:embassy-time-driver", "dep:embassy-time-queue-utils"]
+embassy-flash = ["dep:embedded-storage-async"]
 # USB: 4 endpoints in place of 16 (USB RAM 1,152 B in place of 4,608 B).
 usb-endpoints-4 = []

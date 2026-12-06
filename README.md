@@ -136,11 +136,19 @@ fn main() -> ! {
 | `rt` | Cortex-M runtime (`cortex-m-rt`) with interrupt vectors |
 | `defmt` | `defmt::Format` derives on error and status types |
 | `async` | Async support via `embassy-sync` + `embedded-hal-async` |
+| `embassy-flash` | Async NOR flash interface for RMK storage |
 | `critical-section` | Forward `critical-section` feature to the PAC |
 | `usb-endpoints-4` | USB endpoints 0-3 only: 1,152 B of USB RAM in place of 4,608 B (640 B with `UsbBus::with_buffers` for EP0 + EP1 OUT/IN) |
 
 Features `mk20d5` and `mk20d7` are **mutually exclusive** — selecting both
 is a compile error.
+
+## RMK flash storage
+
+With `embassy-flash`, pass the `Flash` returned by `dp.ftfl.flash()` to
+RMK storage. Reserve the storage sectors in the firmware linker script and
+point RMK at that region. The erase size is 2 KiB. Erase and program commands
+execute from RAM with interrupts masked while each command is active.
 
 ## Building
 
