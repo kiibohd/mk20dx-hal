@@ -136,6 +136,9 @@ fn main() -> ! {
 | `rt` | Cortex-M runtime (`cortex-m-rt`) with interrupt vectors |
 | `defmt` | `defmt::Format` derives on error and status types |
 | `async` | Async support via `embassy-sync` + `embedded-hal-async` |
+| `embassy-time` | 1 MHz Embassy time driver using PIT0 and PIT1 |
+| `embassy-usb` | Embassy full-speed USB device driver for USB0 |
+| `embassy-uart-dma` | Async UART streams using eDMA for RX and TX |
 | `embassy-flash` | Async NOR flash interface for RMK storage |
 | `critical-section` | Forward `critical-section` feature to the PAC |
 | `usb-endpoints-4` | USB endpoints 0-3 only: 1,152 B of USB RAM in place of 4,608 B (640 B with `UsbBus::with_buffers` for EP0 + EP1 OUT/IN) |
@@ -143,7 +146,12 @@ fn main() -> ! {
 Features `mk20d5` and `mk20d7` are **mutually exclusive** — selecting both
 is a compile error.
 
-## RMK flash storage
+## Kiibohd and RMK
+
+See [RMK integration](docs/rmk.md) for the HAL features, interrupt bindings,
+and the K-Type I2C and Infinity ErgoDox UART wiring.
+
+### RMK flash storage
 
 With `embassy-flash`, pass the `Flash` returned by `dp.ftfl.flash()` to
 RMK storage. Reserve the storage sectors in the firmware linker script and
