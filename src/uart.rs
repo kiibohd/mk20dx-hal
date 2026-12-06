@@ -390,23 +390,32 @@ impl<UART: sealed::UartInstance> Serial<UART> {
 
 // ----- Non-blocking helpers -----
 
+fn rx_error_from_status(s1: &pac::uart0::s1::R) -> Option<Error> {
+    if s1.or().is_overrun() {
+        Some(Error::Overrun)
+    } else if s1.fe().is_error() {
+        Some(Error::Framing)
+    } else if s1.nf().is_noise() {
+        Some(Error::Noise)
+    } else if s1.pf().is_error() {
+        Some(Error::Parity)
+    } else {
+        None
+    }
+}
+
+#[cfg(feature = "embassy-uart-dma")]
+fn rx_error<UART: sealed::UartInstance>() -> Option<Error> {
+    rx_error_from_status(&regs::<UART>().s1().read())
+}
+
 fn nb_read<UART: sealed::UartInstance>() -> nb::Result<u8, Error> {
     let uart = regs::<UART>();
     let s1 = uart.s1().read();
-
-    // Check error flags (reading S1 then D clears them)
-    if s1.or().is_overrun() || s1.fe().is_error() || s1.nf().is_noise() || s1.pf().is_error() {
+    if let Some(error) = rx_error_from_status(&s1) {
+        // Reading S1 then D clears the associated error flags.
         let _ = uart.d().read();
-        let err = if s1.or().is_overrun() {
-            Error::Overrun
-        } else if s1.fe().is_error() {
-            Error::Framing
-        } else if s1.nf().is_noise() {
-            Error::Noise
-        } else {
-            Error::Parity
-        };
-        return Err(nb::Error::Other(err));
+        return Err(nb::Error::Other(error));
     }
 
     if s1.rdrf().is_empty() {
@@ -673,7 +682,7 @@ mod async_impl {
             wakers.rx.wake();
         }
         // Wake TX task if transmit buffer empty
-        if s1.tdre().is_empty() {
+        if s1.tdre().is_empty() && !uart.c5().read().tdmas().bit_is_set() {
             // Disable TIE to prevent repeated firing until re-enabled
             uart.c2().modify(|_, w| w.tie().disabled());
             wakers.tx.wake();
@@ -886,3 +895,8 @@ mod async_impl {
 
 #[cfg(feature = "async")]
 pub use async_impl::{on_uart0_rx_tx_interrupt, on_uart1_rx_tx_interrupt, on_uart2_rx_tx_interrupt};
+
+#[cfg(feature = "embassy-uart-dma")]
+mod dma_async;
+#[cfg(feature = "embassy-uart-dma")]
+pub use dma_async::{DmaSerial, DmaSerialError, RxDmaBuffer};

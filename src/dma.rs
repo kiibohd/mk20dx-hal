@@ -1235,6 +1235,35 @@ mod async_impl {
         AtomicWaker::new(),
     ];
 
+    #[cfg(feature = "embassy-uart-dma")]
+    static DMA_COMPLETIONS: [core::sync::atomic::AtomicU32; NUM_CHANNELS] =
+        [const { core::sync::atomic::AtomicU32::new(0) }; NUM_CHANNELS];
+
+    #[cfg(feature = "embassy-uart-dma")]
+    impl<const CH: u8> DmaChannel<CH> {
+        pub(crate) fn reset_completion_count(&self) {
+            use core::sync::atomic::Ordering;
+            DMA_COMPLETIONS[CH as usize].store(0, Ordering::Relaxed);
+        }
+
+        pub(crate) fn circular_write_count(&self, base: u32, size: u32) -> u32 {
+            use core::sync::atomic::Ordering;
+            cortex_m::interrupt::free(|_| {
+                let dma = dma_regs();
+                let mask = 1 << CH;
+                loop {
+                    let before = dma.int().read().bits() & mask != 0;
+                    let position = self.current_dest_addr().wrapping_sub(base) & (size - 1);
+                    let after = dma.int().read().bits() & mask != 0;
+                    if before == after {
+                        let wraps = DMA_COMPLETIONS[CH as usize].load(Ordering::Relaxed);
+                        return wraps.wrapping_add(u32::from(after)).wrapping_mul(size).wrapping_add(position);
+                    }
+                }
+            })
+        }
+    }
+
     /// Call from a DMA channel interrupt handler. Clears the interrupt flag
     /// and wakes the corresponding waker.
     ///
@@ -1244,10 +1273,15 @@ mod async_impl {
         if (ch as usize) >= DMA_WAKERS.len() {
             return;
         }
-        let dma = dma_regs();
-        // SAFETY: ch is validated above to be within range. The cint field
-        // accepts a channel number to clear a single channel's interrupt flag.
-        dma.cint().write(|w| unsafe { w.cint().bits(ch) });
+        cortex_m::interrupt::free(|_| {
+            let dma = dma_regs();
+            #[cfg(feature = "embassy-uart-dma")]
+            if dma.int().read().bits() & (1 << ch) != 0 {
+                DMA_COMPLETIONS[ch as usize].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }
+            // SAFETY: ch is a valid CINT channel number.
+            dma.cint().write(|w| unsafe { w.cint().bits(ch) });
+        });
         DMA_WAKERS[ch as usize].wake();
     }
 

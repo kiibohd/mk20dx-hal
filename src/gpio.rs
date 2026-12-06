@@ -196,9 +196,9 @@ mod sealed_pins {
 
 // UART pin traits
 
-/// Valid TX pin for UART0 (ALT3: PA2, PB17, PD7).
+/// Valid TX pin for UART0 (ALT2: PA2, ALT3: PB17, PD7).
 pub trait Uart0TxPin: sealed_pins::Sealed {}
-/// Valid RX pin for UART0 (ALT3: PA1, PB16, PD6).
+/// Valid RX pin for UART0 (ALT2: PA1, ALT3: PB16, PD6).
 pub trait Uart0RxPin: sealed_pins::Sealed {}
 /// Valid TX pin for UART1 (ALT3: PC4, PE0).
 pub trait Uart1TxPin: sealed_pins::Sealed {}
@@ -210,14 +210,16 @@ pub trait Uart2TxPin: sealed_pins::Sealed {}
 pub trait Uart2RxPin: sealed_pins::Sealed {}
 
 impl sealed_pins::Sealed for Pin<'A', 2, Alternate<3>> {}
-impl Uart0TxPin for Pin<'A', 2, Alternate<3>> {}
+impl sealed_pins::Sealed for Pin<'A', 2, Alternate<2>> {}
+impl Uart0TxPin for Pin<'A', 2, Alternate<2>> {}
 impl sealed_pins::Sealed for Pin<'B', 17, Alternate<3>> {}
 impl Uart0TxPin for Pin<'B', 17, Alternate<3>> {}
 impl sealed_pins::Sealed for Pin<'D', 7, Alternate<3>> {}
 impl Uart0TxPin for Pin<'D', 7, Alternate<3>> {}
 
 impl sealed_pins::Sealed for Pin<'A', 1, Alternate<3>> {}
-impl Uart0RxPin for Pin<'A', 1, Alternate<3>> {}
+impl sealed_pins::Sealed for Pin<'A', 1, Alternate<2>> {}
+impl Uart0RxPin for Pin<'A', 1, Alternate<2>> {}
 impl sealed_pins::Sealed for Pin<'B', 16, Alternate<3>> {}
 impl Uart0RxPin for Pin<'B', 16, Alternate<3>> {}
 impl sealed_pins::Sealed for Pin<'D', 6, Alternate<3>> {}
@@ -367,11 +369,11 @@ impl Ftm0Ch5Pin for Pin<'A', 0, Alternate<3>> {}
 impl sealed_pins::Sealed for Pin<'D', 5, Alternate<4>> {}
 impl Ftm0Ch5Pin for Pin<'D', 5, Alternate<4>> {}
 
-impl Ftm0Ch6Pin for Pin<'A', 1, Alternate<3>> {} // A1 ALT3 already sealed above for Uart0RxPin
+impl Ftm0Ch6Pin for Pin<'A', 1, Alternate<3>> {}
 impl sealed_pins::Sealed for Pin<'D', 6, Alternate<4>> {}
 impl Ftm0Ch6Pin for Pin<'D', 6, Alternate<4>> {}
 
-impl Ftm0Ch7Pin for Pin<'A', 2, Alternate<3>> {} // A2 ALT3 already sealed above for Uart0TxPin
+impl Ftm0Ch7Pin for Pin<'A', 2, Alternate<3>> {}
 impl sealed_pins::Sealed for Pin<'D', 7, Alternate<4>> {}
 impl Ftm0Ch7Pin for Pin<'D', 7, Alternate<4>> {}
 
