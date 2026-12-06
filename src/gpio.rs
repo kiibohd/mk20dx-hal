@@ -184,6 +184,77 @@ impl<const PORT: char, const N: u8, TYPE> embedded_hal::digital::StatefulOutputP
     }
 }
 
+/// A GPIO pin with a runtime port and pin number and a compile-time mode.
+/// Use this to put pins from different ports in the same matrix array.
+pub struct AnyPin<MODE> {
+    port: char,
+    number: u8,
+    _mode: PhantomData<MODE>,
+}
+
+impl<const PORT: char, const N: u8, MODE> Pin<PORT, N, MODE> {
+    /// Preserve the pin mode while erasing the compile-time pin identity.
+    pub fn erase(self) -> AnyPin<MODE> {
+        AnyPin { port: PORT, number: N, _mode: PhantomData }
+    }
+}
+
+impl<MODE> AnyPin<MODE> {
+    fn gpio(&self) -> &pac::pta::RegisterBlock {
+        // SAFETY: Only a configured HAL pin can supply this port.
+        unsafe { &*gpio_ptr(self.port) }
+    }
+
+    fn mask(&self) -> u32 {
+        1 << self.number
+    }
+}
+
+impl<PULL> embedded_hal::digital::ErrorType for AnyPin<Input<PULL>> {
+    type Error = core::convert::Infallible;
+}
+
+impl<TYPE> embedded_hal::digital::ErrorType for AnyPin<Output<TYPE>> {
+    type Error = core::convert::Infallible;
+}
+
+impl<PULL> embedded_hal::digital::InputPin for AnyPin<Input<PULL>> {
+    fn is_high(&mut self) -> Result<bool, Self::Error> {
+        Ok(self.gpio().pdir().read().bits() & self.mask() != 0)
+    }
+
+    fn is_low(&mut self) -> Result<bool, Self::Error> {
+        Ok(self.gpio().pdir().read().bits() & self.mask() == 0)
+    }
+}
+
+impl<TYPE> embedded_hal::digital::OutputPin for AnyPin<Output<TYPE>> {
+    fn set_high(&mut self) -> Result<(), Self::Error> {
+        self.gpio().psor().write(|w| unsafe { w.bits(self.mask()) });
+        Ok(())
+    }
+
+    fn set_low(&mut self) -> Result<(), Self::Error> {
+        self.gpio().pcor().write(|w| unsafe { w.bits(self.mask()) });
+        Ok(())
+    }
+}
+
+impl<TYPE> embedded_hal::digital::StatefulOutputPin for AnyPin<Output<TYPE>> {
+    fn is_set_high(&mut self) -> Result<bool, Self::Error> {
+        Ok(self.gpio().pdor().read().bits() & self.mask() != 0)
+    }
+
+    fn is_set_low(&mut self) -> Result<bool, Self::Error> {
+        Ok(self.gpio().pdor().read().bits() & self.mask() == 0)
+    }
+
+    fn toggle(&mut self) -> Result<(), Self::Error> {
+        self.gpio().ptor().write(|w| unsafe { w.bits(self.mask()) });
+        Ok(())
+    }
+}
+
 // ----- Pin validation traits -----
 //
 // Sealed marker traits that constrain which pins can be used with each
@@ -589,57 +660,95 @@ gpio_port_impl!(
 
 #[cfg(feature = "async")]
 mod async_impl {
-    //! Async support assumes a single-executor, single-core environment.
-    //! Each port shares one waker — only one task may await a pin event
-    //! per port at a time (all pins on the same port share a waker).
-
     use super::*;
-    use core::sync::atomic::{AtomicU32, Ordering};
-    use embassy_sync::waitqueue::AtomicWaker;
+    use core::{cell::RefCell, task::{Poll, Waker}};
+    use cortex_m::interrupt::{self, Mutex};
+    use pac::porta::pcr::Irqc;
 
-    /// One waker per port — all waiting pins on a port share a waker.
-    static PORT_WAKERS: [AtomicWaker; 5] = [
-        AtomicWaker::new(),
-        AtomicWaker::new(),
-        AtomicWaker::new(),
-        AtomicWaker::new(),
-        AtomicWaker::new(),
-    ];
+    type Waiters = Mutex<RefCell<[Option<Waker>; 32]>>;
+    static WAITERS: [Waiters; 5] =
+        [const { Mutex::new(RefCell::new([const { None }; 32])) }; 5];
 
-    /// Per-pin pending flags (one bit per pin, one u32 per port).
-    /// Set by ISR when a pin's interrupt fires, cleared by the Future.
-    static PORT_PENDING: [AtomicU32; 5] = [
-        AtomicU32::new(0),
-        AtomicU32::new(0),
-        AtomicU32::new(0),
-        AtomicU32::new(0),
-        AtomicU32::new(0),
-    ];
-
-    const fn port_index(port: char) -> usize {
-        match port {
+    fn port_waiters(port: char) -> &'static Waiters {
+        &WAITERS[match port {
             'A' => 0,
             'B' => 1,
             'C' => 2,
             'D' => 3,
             'E' => 4,
-            _ => panic!("Invalid GPIO port"),
-        }
+            _ => unreachable!(),
+        }]
+    }
+
+    fn configure(port: &pac::porta::RegisterBlock, pin: usize, trigger: Irqc) {
+        port.pcr(pin).modify(|_, w| w.irqc().variant(trigger).isf()._1());
     }
 
     fn on_port_interrupt(port: char) {
-        let port_regs = unsafe { &*port_ptr(port) };
-        // Read ISFR — each set bit indicates which pin(s) triggered
-        let isfr = port_regs.isfr().read().bits();
-        if isfr != 0 {
-            // Clear all pending flags (w1c)
-            // SAFETY: Writing back the read ISFR value clears exactly the
-            // flags that were set (w1c register).
-            port_regs.isfr().write(|w| unsafe { w.bits(isfr) });
-            // Record which pins fired
-            PORT_PENDING[port_index(port)].fetch_or(isfr, Ordering::SeqCst);
-            PORT_WAKERS[port_index(port)].wake();
+        let registers = unsafe { &*port_ptr(port) };
+        let mut pending = registers.isfr().read().bits();
+        while pending != 0 {
+            let pin = pending.trailing_zeros() as usize;
+            pending &= pending - 1;
+            let waker = interrupt::free(|cs| {
+                let mut waiters = port_waiters(port).borrow(cs).borrow_mut();
+                let waker = waiters[pin].take();
+                if waker.is_some() {
+                    configure(registers, pin, Irqc::_0000);
+                }
+                waker
+            });
+            if let Some(waker) = waker {
+                waker.wake();
+            }
         }
+    }
+
+    struct WaitGuard {
+        port: char,
+        pin: usize,
+    }
+
+    impl Drop for WaitGuard {
+        fn drop(&mut self) {
+            let waker = interrupt::free(|cs| {
+                let mut waiters = port_waiters(self.port).borrow(cs).borrow_mut();
+                let waker = waiters[self.pin].take();
+                if waker.is_some() {
+                    configure(unsafe { &*port_ptr(self.port) }, self.pin, Irqc::_0000);
+                }
+                waker
+            });
+            drop(waker);
+        }
+    }
+
+    async fn wait(port: char, pin: u8, trigger: Irqc) -> Result<(), core::convert::Infallible> {
+        let registers = unsafe { &*port_ptr(port) };
+        let pin = usize::from(pin);
+        let _guard = WaitGuard { port, pin };
+        let mut started = false;
+        core::future::poll_fn(|cx| {
+            interrupt::free(|cs| {
+                let mut waiters = port_waiters(port).borrow(cs).borrow_mut();
+                let waker = &mut waiters[pin];
+                if started && waker.is_none() {
+                    return Poll::Ready(Ok(()));
+                }
+                if waker.as_ref().is_none_or(|w| !w.will_wake(cx.waker())) {
+                    *waker = Some(cx.waker().clone());
+                }
+                if !started {
+                    started = true;
+                    configure(registers, pin, trigger);
+                    let high = unsafe { &*gpio_ptr(port) }.pdir().read().bits() & (1 << pin) != 0;
+                    if (trigger == Irqc::_1100 && high) || (trigger == Irqc::_1000 && !high) {
+                        return Poll::Ready(Ok(()));
+                    }
+                }
+                Poll::Pending
+            })
+        }).await
     }
 
     /// Call from the `PORTA` interrupt handler.
@@ -667,99 +776,38 @@ mod async_impl {
         on_port_interrupt('E');
     }
 
+    macro_rules! wait_methods {
+        ($pin:ident, $port:expr, $number:expr) => {
+            async fn wait_for_high(&mut $pin) -> Result<(), Self::Error> {
+                wait($port, $number, Irqc::_1100).await
+            }
+
+            async fn wait_for_low(&mut $pin) -> Result<(), Self::Error> {
+                wait($port, $number, Irqc::_1000).await
+            }
+
+            async fn wait_for_rising_edge(&mut $pin) -> Result<(), Self::Error> {
+                wait($port, $number, Irqc::_1001).await
+            }
+
+            async fn wait_for_falling_edge(&mut $pin) -> Result<(), Self::Error> {
+                wait($port, $number, Irqc::_1010).await
+            }
+
+            async fn wait_for_any_edge(&mut $pin) -> Result<(), Self::Error> {
+                wait($port, $number, Irqc::_1011).await
+            }
+        };
+    }
+
     impl<const PORT: char, const N: u8, PULL> embedded_hal_async::digital::Wait
         for Pin<PORT, N, Input<PULL>>
     {
-        async fn wait_for_high(&mut self) -> Result<(), Self::Error> {
-            core::future::poll_fn(|cx| {
-                PORT_WAKERS[port_index(PORT)].register(cx.waker());
-                if self.gpio().pdir().read().bits() & (1 << N) != 0 {
-                    // Already high — disable IRQC
-                    // Use isf()._0() to avoid w1c hazard on PCR.ISF
-                    self.port().pcr(N as usize).modify(|_, w| w.irqc()._0000().isf()._0());
-                    core::task::Poll::Ready(Ok(()))
-                } else {
-                    // Configure for rising edge interrupt
-                    self.port().pcr(N as usize).modify(|_, w| w.irqc()._1001().isf()._0());
-                    core::task::Poll::Pending
-                }
-            })
-            .await
-        }
+        wait_methods!(self, PORT, N);
+    }
 
-        async fn wait_for_low(&mut self) -> Result<(), Self::Error> {
-            core::future::poll_fn(|cx| {
-                PORT_WAKERS[port_index(PORT)].register(cx.waker());
-                if self.gpio().pdir().read().bits() & (1 << N) == 0 {
-                    self.port().pcr(N as usize).modify(|_, w| w.irqc()._0000().isf()._0());
-                    core::task::Poll::Ready(Ok(()))
-                } else {
-                    // Configure for falling edge interrupt
-                    self.port().pcr(N as usize).modify(|_, w| w.irqc()._1010().isf()._0());
-                    core::task::Poll::Pending
-                }
-            })
-            .await
-        }
-
-        async fn wait_for_rising_edge(&mut self) -> Result<(), Self::Error> {
-            // Clear any stale pending flag for this pin
-            PORT_PENDING[port_index(PORT)].fetch_and(!(1 << N), Ordering::SeqCst);
-            // Configure for rising edge interrupt
-            self.port().pcr(N as usize).modify(|_, w| w.irqc()._1001().isf()._0());
-
-            core::future::poll_fn(|cx| {
-                PORT_WAKERS[port_index(PORT)].register(cx.waker());
-                if PORT_PENDING[port_index(PORT)].fetch_and(!(1 << N), Ordering::SeqCst)
-                    & (1 << N)
-                    != 0
-                {
-                    self.port().pcr(N as usize).modify(|_, w| w.irqc()._0000().isf()._0());
-                    core::task::Poll::Ready(Ok(()))
-                } else {
-                    core::task::Poll::Pending
-                }
-            })
-            .await
-        }
-
-        async fn wait_for_falling_edge(&mut self) -> Result<(), Self::Error> {
-            PORT_PENDING[port_index(PORT)].fetch_and(!(1 << N), Ordering::SeqCst);
-            self.port().pcr(N as usize).modify(|_, w| w.irqc()._1010().isf()._0());
-
-            core::future::poll_fn(|cx| {
-                PORT_WAKERS[port_index(PORT)].register(cx.waker());
-                if PORT_PENDING[port_index(PORT)].fetch_and(!(1 << N), Ordering::SeqCst)
-                    & (1 << N)
-                    != 0
-                {
-                    self.port().pcr(N as usize).modify(|_, w| w.irqc()._0000().isf()._0());
-                    core::task::Poll::Ready(Ok(()))
-                } else {
-                    core::task::Poll::Pending
-                }
-            })
-            .await
-        }
-
-        async fn wait_for_any_edge(&mut self) -> Result<(), Self::Error> {
-            PORT_PENDING[port_index(PORT)].fetch_and(!(1 << N), Ordering::SeqCst);
-            self.port().pcr(N as usize).modify(|_, w| w.irqc()._1011().isf()._0());
-
-            core::future::poll_fn(|cx| {
-                PORT_WAKERS[port_index(PORT)].register(cx.waker());
-                if PORT_PENDING[port_index(PORT)].fetch_and(!(1 << N), Ordering::SeqCst)
-                    & (1 << N)
-                    != 0
-                {
-                    self.port().pcr(N as usize).modify(|_, w| w.irqc()._0000().isf()._0());
-                    core::task::Poll::Ready(Ok(()))
-                } else {
-                    core::task::Poll::Pending
-                }
-            })
-            .await
-        }
+    impl<PULL> embedded_hal_async::digital::Wait for AnyPin<Input<PULL>> {
+        wait_methods!(self, self.port, self.number);
     }
 }
 
