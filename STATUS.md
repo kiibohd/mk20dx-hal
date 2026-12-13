@@ -855,6 +855,16 @@ Hardware: NXP FRDM-K20D50M (`MK20DX128VLH5`, `SIM_SDID = 0x00001015`, 8 MHz crys
 - [x] **`SMC` & `LLWU` completions (`src/power.rs`, `src/llwu.rs`)**: added `StopMode::Vlls0 { por_detect }` on `mk20d5`, `LlwuModule::Tsi` (`WUME4`), `CMP1` support on `mk20d5`, `FILT1`/`FILT2` digital pin filters, `LLWU_RST` config, and `#[cfg(feature = "async")]` `on_llwu_interrupt()`.
 - [x] **Hardware validation (`examples/frdm-k20d50m-verify/src/bin/phase1.rs`)**: verified on FRDM-K20D50M (`UID`, `SDID`, `CLKOUT`, `USBREG`, `SOPT7`, `RCM` SW reset + filter, `RFSYS`/`RFVBAT` persistence, `FMC` cache + flash coherence, `PMC`, `SMC` Wait + real `LLS` sleep & `LLWU` LPTMR wakeup).
 
+### Phase 2 — Watchdogs & Non-Volatile Memory Extensions — COMPLETE (2026-12-12)
+
+- [x] **FTFL Data Flash, Read 1s Section & IFR Read/Program Once (`src/flash.rs`)**:
+  - Added `FlashExt::split()` returning `FlashParts { flash, data_flash, eeprom }` (preserving backward-compatible `flash()`).
+  - Added `DataFlash` (FlexNVM at `0x1000_0000`, 1 KB sectors, FTFL bit-23 addressing `0x0080_0000 | offset`, dynamic capacity via `SIM_FCFG1[DEPART]`, `FDPROT` check, `ReadNorFlash`/`NorFlash`, and `#[cfg(feature = "embassy-flash")]` async traits).
+  - Added `ReadMargin` (`Normal`/`User`/`Factory`), `verify_erased_sector()` (`CMD 0x01`) on both `Flash` and `DataFlash`, safe `Flash::read_once(0..=15)` (`CMD 0x41`), and `unsafe Flash::program_once()` (`CMD 0x43`).
+- [x] **Active Watchdog mode (`src/watchdog.rs`)**: added `WdogClock`, `WdogConfig` (`lpo_ms()` helper, windowed mode, pre-reset IRQ, debug/wait/stop flags), `WdogExt::configure()`, active `Watchdog` handle (`feed`, `timer_value`, `reset_count`, `clear_reset_count`, `interrupt_pending`, `clear_interrupt`, `is_enabled`, `reconfigure`, `disable`, `release`), and `#[cfg(feature = "async")]` `on_wdog_interrupt()`.
+- [x] **External Watchdog Monitor (`src/ewm.rs`)**: added `EwmConfig` (`window_ms()`), `EwmExt::configure()` (write-once `CMPL`/`CMPH`/`CTRL` sequencing + `SIM_SCGC4[EWM]`), `Ewm` handle (`feed`, `is_enabled`, `window`, `set_interrupt_enabled`, `interrupt_enabled`, `release`), and `#[cfg(feature = "async")]` `on_ewm_interrupt()` / `wait_interrupt()`.
+- [x] **Hardware validation (`examples/frdm-k20d50m-verify/src/bin/phase2.rs`)**: verified on FRDM-K20D50M (`Flash::read_once(0..=15)`, `Flash::verify_erased_sector` Normal/User, 32 KB `DataFlash` 1 KB sector isolation + `embassy-flash` async traits, active `Watchdog` 1 kHz LPO counting/feed/windowed reconfigure/disable, and `Ewm` windowed feed + live ~50 ms timeout firing `Watchdog` NVIC IRQ and waking `ewm.wait_interrupt().await`).
+
 ---
 
 ## Decisions Log
