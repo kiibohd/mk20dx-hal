@@ -256,6 +256,79 @@ impl Cmt {
         pac::Cmt::PTR as u32 + 0x06
     }
 
+    /// Return the DMAMUX request source for CMT (`DmaSource::CMT`, slot 47).
+    pub fn dma_source() -> crate::dma::DmaSource {
+        crate::dma::DmaSource::CMT
+    }
+
+    /// Encode a `(mark, space)` cycle pair into `[CMD1, CMD2, CMD3, CMD4]` bytes
+    /// suitable for [`transmit_dma`](Self::transmit_dma).
+    pub const fn encode_cycle(mark: u16, space: u16) -> [u8; 4] {
+        [
+            (mark >> 8) as u8,
+            mark as u8,
+            (space >> 8) as u8,
+            space as u8,
+        ]
+    }
+
+    /// Stream encoded `[CMD1, CMD2, CMD3, CMD4]` modulation cycles via eDMA
+    /// (DMAMUX slot 47).
+    ///
+    /// Each CMT End-of-Cycle request transfers 4 bytes (`CMD1..CMD4`, 1 byte per
+    /// write with `DOFF = +1`, resetting `-4` via `DLAST` or minor loop — here
+    /// configured with `minor_loop_bytes = 4`, `Bits8`, `dest_offset = 1`, and
+    /// `set_minor_loop_offset(4, -4, false, true)` so every cycle writes all four
+    /// registers cleanly!).
+    ///
+    /// Call `.wait()` (or `.wait_async().await`), then `cmt.stop()` and
+    /// `cmt.set_dma_enabled(false)`.
+    pub fn transmit_dma<'a, const CH: u8>(
+        &'a mut self,
+        cycles: &'a [[u8; 4]],
+        ch: &'a mut crate::dma::DmaChannel<CH>,
+    ) -> crate::dma::DmaTransfer<'a, CH> {
+        assert!(!cycles.is_empty(), "CMT DMA requires at least one cycle");
+        self.stop();
+        self.clear_end_of_cycle();
+        // Prime first cycle so initial MCGEN transition has valid counts, and
+        // stream all cycles via DMA (initial EOCF fires immediately on MCGEN=1).
+        self.set_mark_space(
+            u16::from_be_bytes([cycles[0][0], cycles[0][1]]),
+            u16::from_be_bytes([cycles[0][2], cycles[0][3]]),
+        );
+
+        let total_bytes = (cycles.len() * 4) as i32;
+        unsafe {
+            ch.configure(&crate::dma::TransferConfig {
+                source_addr: cycles.as_ptr() as u32,
+                dest_addr: Self::cmd_dma_addr(),
+                source_size: crate::dma::TransferSize::Bits8,
+                dest_size: crate::dma::TransferSize::Bits8,
+                source_offset: 1,
+                dest_offset: 1,
+                minor_loop_bytes: 4,
+                major_loop_count: cycles.len() as u16,
+                source_last_adjust: -total_bytes,
+                dest_last_adjust: 0,
+                dest_modulo: 0,
+                auto_disable: true,
+            });
+            // Reset destination pointer back to CMD1 (-4) after each 4-byte minor loop!
+            ch.set_minor_loop_offset(4, -4, false, true);
+        }
+        ch.set_source(Self::dma_source());
+        ch.clear_done();
+        ch.clear_error();
+        ch.enable_request();
+
+        self.set_dma_enabled(true);
+        self.set_interrupt_enabled(true); // RM §38.6.12: EOCIE=1 + DMA=1 generates DMA request
+        self.start();
+
+        crate::dma::DmaTransfer { channel: ch }
+    }
+
     /// Transmit a sequence of `(mark, space)` modulation cycles, blocking until
     /// all cycles finish and then stopping the modulator.
     pub fn transmit_cycles_blocking(&mut self, cycles: &[(u16, u16)]) {
