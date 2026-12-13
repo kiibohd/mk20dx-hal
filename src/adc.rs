@@ -1086,6 +1086,28 @@ mod async_adc {
                     })
                     .await
                 }
+
+                /// Asynchronously capture a multi-sample burst into `results` via eDMA
+                /// (`DMA_CH{DMA_CH}` IRQ), automatically disabling continuous conversion
+                /// and `SC2[DMAEN]` when finished.
+                pub async fn read_dma_async<const DMA_CH: u8>(
+                    &mut self,
+                    channel: u8,
+                    results: &mut [u16],
+                    ch: &mut crate::dma::DmaChannel<DMA_CH>,
+                ) -> Result<(), crate::dma::DmaError> {
+                    if results.is_empty() {
+                        return Ok(());
+                    }
+                    let res = self.read_dma(channel, results, ch).wait_async().await.map(|_| ());
+                    let adc = Self::regs();
+                    adc.sc1(0).write(|w| w.adch()._11111());
+                    adc.sc2().modify(|_, w| w.dmaen()._0());
+                    // Clear ADCO while preserving AVGE/AVGS (avoid w1c hazard on CALF)
+                    let avg = adc.sc3().read().bits() & 0b0111;
+                    adc.sc3().write(|w| unsafe { w.bits(avg) });
+                    res
+                }
             }
         };
     }
