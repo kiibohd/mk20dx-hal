@@ -917,7 +917,9 @@ Hardware: NXP FRDM-K20D50M (`MK20DX128VLH5`, `SIM_SDID = 0x00001015`, 8 MHz crys
   - External GPIO (`PTD3`→`PTD2`, `J2-10`↔`J2-8`): `PORTD` hardware digital glitch filter, external `PORTD` eDMA (4/4 rising edges, slot 52), and `embedded_hal_async::digital::Wait` live `PORTD` NVIC IRQ.
   - Physical `SPI0` MOSI→MISO (`PTD2`→`PTD3`): 8-bit blocking, 12-bit LSB-first (`CTAR0`), 16-bit MSB-first (`CTAR1`), async IRQ (`SPI0` vector), and 16-byte full-duplex async eDMA (`DMA0`/`DMA1`).
   - Physical `UART2` TX→RX (`PTD3`→`PTD2`): blocking `embedded-io`, concurrent async IRQ (`UART2_RX_TX`), simultaneous TX+RX eDMA (slots 7 & 6), and 9-bit frames (`0x1A5`..`0x17E`).
-  - Physical `FTM1_CH1` Input Capture eDMA (`PTC10`→`PTA13`, `J2-1`↔`J2-2`, slot 33): captured live 100 µs edge timestamps (`309` ticks @ 3 MHz) into RAM via eDMA (plus auto-detecting `PTA12`↔`PTA13` PWM→IC and `PTC1`↔`PTC5` I2S0 `TXD0`→`RXD0` / `FTM0`→`LPTMR0_ALT2` when wired).
+  - Physical `FTM1` PWM→Input Capture eDMA (`PTA12`→`PTA13`, slot 33): captured 8 alternating edges (`[1203, 3, 1203, 3, 1203, 3, 1203, 3]`) measuring exact `1200`/`3600` ticks (25.0% / 75.0% duty @ 10 kHz, 0-tick jitter).
+  - Physical `I2S0` / SAI `TXD0`→`RXD0` full-duplex eDMA (`PTC1`→`PTC5`, slots 15 & 14): **16/16 exact 16-bit audio words matched** bit-for-bit (`0x1111`..`0xBEEF`, latency = 0 words).
+  - Physical `FTM0_CH0`→`LPTMR0_ALT2` external hardware pulse counter (`PTC1`→`PTC5`): 20 rising edges @ 10 kHz measured at `1905 µs` via live `LPTimer` NVIC IRQ.
 - [x] **`embassy-usb-cdc` regression sweep (`examples/embassy-usb-cdc`, `mk20d5,frdm-8mhz`)**: enumerated as `cafe:4020` (`/dev/ttyACM2`) through Beagle 12 and passed bidirectional echo (14 B, 64 B, 150 B) after Phase 6 USB updates.
 - [x] **Full cross-variant check & unit tests**: zero warnings across all 4 `mk20d5`/`mk20d7` default and all-feature builds + `usb::embassy::tests` (4/4 passing).
 
