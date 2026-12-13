@@ -79,8 +79,10 @@ pub mod sim;
 pub mod spi;
 pub mod time;
 pub mod timer;
+pub mod tsi;
 pub mod uart;
 pub mod usb;
+pub mod vref;
 pub mod watchdog;
 
 // Re-export cortex-m for convenience

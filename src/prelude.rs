@@ -28,6 +28,8 @@ pub use crate::sim::SimExt as _;
 pub use crate::time::U32Ext as _;
 pub use crate::spi::SpiExt as _;
 pub use crate::timer::PitExt as _;
+pub use crate::tsi::TsiExt as _;
 pub use crate::uart::UartExt as _;
 pub use crate::usb::UsbBusExt as _;
+pub use crate::vref::VrefExt as _;
 pub use crate::watchdog::WdogExt as _;
