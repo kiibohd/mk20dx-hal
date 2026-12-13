@@ -9,6 +9,7 @@ pub use crate::cmp::CmpExt as _;
 #[cfg(feature = "mk20d7")]
 pub use crate::dac::DacExt as _;
 pub use crate::dma::DmaExt as _;
+pub use crate::ewm::EwmExt as _;
 pub use crate::flash::FlashExt as _;
 pub use crate::fmc::FmcExt as _;
 pub use crate::gpio::GpioExt as _;
