@@ -318,7 +318,7 @@ Reference: K20 ref manual chapter 21 (eDMA), chapter 22 (DMAMUX)
   `tests/usb_bufs.rs` (5 tests, packet buffers and ENDPTn per direction; run with and without the
   testsuite feature `usb-endpoints-4`) and
   `tests/usb_irq.rs` (4 tests, feature `usb-host`, needs a USB host: enumeration, SOF, MIDI OUT)
-- [ ] An 8-byte EP0 does not enumerate on macOS (see 2026-10-14); use `max_packet_size_0(64)`
+- [x] An 8-byte EP0 enumerates cleanly (fixed 2026-12-13 in `src/usb.rs`: `tx_hardware_odd` sync on SETUP, dual-bank `rx_even_data1` DATA1/DATA0 sync, unfreeze `TXSUSPENDTOKENBUSY` in `read()` after cancelling stale TX BDs)
 
 ### 2026-11-05 — 0.3.2 released (ADC continuous scan)
 
@@ -897,6 +897,18 @@ Hardware: NXP FRDM-K20D50M (`MK20DX128VLH5`, `SIM_SDID = 0x00001015`, 8 MHz crys
   - `I2S0`/SAI: `I2sTx::dma_source()` (slot 15), `write_dma()`, `I2sRx::dma_source()` (slot 14), `read_dma()` (pre-enable safe to prevent initial `TCSR[FEF]` underrun).
   - `ADC`: `#[cfg(feature = "async")]` `read_dma_async()`.
 - [x] **Hardware validation (`examples/frdm-k20d50m-verify/src/bin/phase5.rs`)**: all 13 DMA verification checks passed on FRDM-K20D50M (PIT0 `TRIG=1` + `ALWAYS_ON0` 257 µs holdoff & `UART2_TX` per-byte pacing `4 x 300 µs = 1206 µs`, `BWC=Stall4`, `SMOD` circular wrap, `I2C0` TX/RX blocking & async DMA against onboard MMA8451Q `@0x1D`, `FTM0_CH2` PWM duty DMA, `ADC0` async DMA burst, `CMP0` 4/4 rising-edge DMA, `PDB0` 6/6 IDLY DMA, `PORTD` PTD4 4/4 GPIO edge DMA, `CMT` DMA + `MLOFF -4`, `I2S0` concurrent full-duplex TX+RX DMA, `SPI0` full-duplex async DMA, `UART2` TX DMA).
+
+### Phase 6 — Enhancements to Existing Drivers & USB Fixes — COMPLETE (2026-12-13)
+
+- [x] **GPIO/PORT pad controls & digital glitch filter (`src/gpio.rs`)**: added `DriveStrength` (`PCR[DSE]`), `SlewRate` (`PCR[SRE]`), `set_passive_filter()` (`PCR[PFE]`), `lock_config()`/`is_config_locked()` (`PCR[LK]`), and compile-time-safe PORT digital filter API (`DigitalFilterClock`, `DigitalFilterPort` — `PORTD` on `mk20d5`, `PORTA`–`PORTE` on `mk20d7`, `configure_digital_filter`, `set_digital_filter_mask`, `Pin::set_digital_filter`).
+- [x] **SPI (DSPI) enhancements (`src/spi.rs`, `src/prelude.rs`)**: added `BitOrder` (`LSBFE`), `Ctar` (`CTAR0`/`CTAR1`), `Config::frame_bits(4..=16)` & `.bit_order()`, `pack_pushr_ctar()`, `Spi::configure_ctar()`, `set_frame_bits()`/`set_bit_order()`, `transfer_word()`, and full DSPI slave mode (`SlaveConfig`, `SpiSlave`, `SpiSlaveExt`).
+- [x] **I2C enhancements (`src/i2c.rs`, `src/prelude.rs`)**: added configurable `FLT` glitch filter (`Config::glitch_filter`, `set_glitch_filter`), SMBus timeout & alert (`SmbusClock`, `SmbusConfig`, `configure_smbus`, `SLTH`/`SLTL`/`A2`/`SMB` w1c-safe flags), 10-bit master addressing (`write_10bit`, `read_10bit`, `write_read_10bit`), and 7/10-bit I2C slave mode (`SlaveAddress`, `SlaveConfig`, `SlaveEvent`, `I2cSlave`, `I2cSlaveExt`).
+- [x] **UART enhancements (`src/uart.rs`)**: added `FlowControl` (RTS/CTS & RS-485 DE via `MODEM`), 9-bit TX/RX (`write_9bit`/`read_9bit` via `C3[T8/R8]`), internal TX→RX loopback (`set_loopback`), TX/RX polarity inversion, `send_break()` & LIN break detect (`configure_lin_break`, `lin_break_detected`), idle detect, `IrdaPulseWidth` (`IR`), `UART0` ISO-7816 SmartCard (`Iso7816Config`, `configure_iso7816`), `mk20d5` `UART0` CEA709.1-B/LON (`configure_lon`), `set_error_interrupts()`, and `#[cfg(feature = "async")]` `on_uart0_err_interrupt()`..`on_uart2_err_interrupt()`.
+- [x] **FTM Fault Control (`src/pwm.rs`)**: verified `CPWMS` and `SWOCTRL` already complete; added `FaultMode`, `FaultConfig`, `FtmTimer::configure_fault()`, `fault_detected()`, `fault_flags()`, `fault_input_active()`, `clear_fault_flags()`, and `FtmChannelPair::set_fault_enabled()`.
+- [x] **USB 8-byte EP0 bug fixed & Isochronous endpoint support (`src/usb.rs`, `src/usb/embassy.rs`)**:
+  - Root-caused and fixed 3 compounding EP0 bugs in `usb-device` mode: (1) synced `tx_odd = tx_hardware_odd` unconditionally on `PID_SETUP` so cancelled multi-packet IN BDs never desync TX ping-pong; (2) synced `rx_even_data1 = !rx_hardware_odd` and re-armed both EP0 RX banks on `SETUP` so post-SETUP Status OUT (`DATA1`) and multi-packet Control OUT (`DATA1`/`DATA0`) work reliably; (3) moved `CTL[TXSUSPENDTOKENBUSY]` unfreeze and `EPSTALL` clear into `read()` after cancelling stale TX BDs.
+  - Added Isochronous endpoint support across both `usb-device` and `embassy-usb` (`ENDPTn[EPHSHK=0]`, `BDT` `DATA0` + `DTS=0`, no STALL).
+- [x] **Hardware validation (`examples/frdm-k20d50m-verify/src/bin/phase6.rs`)**: verified all 6 groups on FRDM-K20D50M including live 9-bit UART loopback (5/5), live 13-bit LIN break detection over loopback, 12/16-bit SPI + CTAR1 + Slave FIFO, MMA8451Q with `FLT=5` + SMBus + 10-bit master/slave, FTM0 Fault Control, and live USB enumeration (`cafe:4026`, `bMaxPacketSize0 = 8`, Isochronous IN EP2 `ENDPT=0x14` `EPHSHK=0`) confirmed via `lsusb -v` on host Linux with 0 post-enumeration resets.
 
 ---
 

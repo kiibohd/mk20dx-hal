@@ -17,6 +17,8 @@ embassy-futures = "0.1"
 embedded-hal = "1.0"
 embedded-storage = "0.3"
 embedded-storage-async = "0.4"
+nb = "1"
+usb-device = "0.3"
 mk20dx-hal = { path = "../..", default-features = false, features = ["mk20d5", "rt", "critical-section", "async", "embassy-flash", "usb-endpoints-4"] }
 
 [profile.dev]
