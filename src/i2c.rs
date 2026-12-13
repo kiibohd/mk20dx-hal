@@ -167,6 +167,10 @@ impl<I2C: sealed::I2cInstance> I2c<I2C> {
             }
         });
 
+        // Two bus clocks of glitch filtering and high drive for the open-drain pins.
+        i2c.flt().write(|w| unsafe { w.flt().bits(2) });
+        i2c.c2().modify(|_, w| w.hdrs().set_bit());
+
         // Clear pending status flags (w1c — use write, not modify)
         i2c.s().write(|w| w.iicif()._1().arbl()._1());
 
@@ -469,6 +473,8 @@ impl<SCL: I2c0SclPin, SDA: I2c0SdaPin> I2cExt<SCL, SDA> for pac::I2c0 {
         clocks: &Clocks,
         sim: &pac::Sim,
     ) -> I2c<I2c0> {
+        _scl.configure();
+        _sda.configure();
         <I2c0 as sealed::I2cInstance>::enable_clock(sim);
         I2c::<I2c0>::init(config, clocks.bus_clk().to_raw())
     }
@@ -486,6 +492,8 @@ impl<SCL: I2c1SclPin, SDA: I2c1SdaPin> I2cExt<SCL, SDA> for pac::I2c1 {
         clocks: &Clocks,
         sim: &pac::Sim,
     ) -> I2c<I2c1> {
+        _scl.configure();
+        _sda.configure();
         <I2c1 as sealed::I2cInstance>::enable_clock(sim);
         I2c::<I2c1>::init(config, clocks.bus_clk().to_raw())
     }
@@ -557,13 +565,15 @@ mod async_impl {
             let i2c = regs::<I2C>();
             let waker = waker_for(I2C::ptr());
 
-            // Enable I2C interrupt
-            i2c.c1().modify(|_, w| w.iicie()._1());
-
             core::future::poll_fn(|cx| {
                 waker.register(cx.waker());
-                let s = i2c.s().read();
-                if s.iicif().is_1() {
+                cortex_m::interrupt::free(|_| {
+                    i2c.c1().modify(|_, w| w.iicie()._1());
+                    let s = i2c.s().read();
+                    if s.iicif().is_0() {
+                        return core::task::Poll::Pending;
+                    }
+                    i2c.c1().modify(|_, w| w.iicie()._0());
                     if s.arbl().is_1() {
                         i2c.s().write(|w| w.arbl()._1().iicif()._1());
                         core::task::Poll::Ready(Err(Error::ArbitrationLoss))
@@ -571,19 +581,24 @@ mod async_impl {
                         i2c.s().write(|w| w.iicif()._1());
                         core::task::Poll::Ready(Ok(()))
                     }
-                } else {
-                    // Re-enable interrupt (ISR disabled it on spurious wake)
-                    i2c.c1().modify(|_, w| w.iicie()._1());
-                    core::task::Poll::Pending
-                }
+                })
             })
             .await
         }
 
         async fn start_async(&self, addr: u8, read: bool) -> Result<(), Error> {
             let i2c = regs::<I2C>();
-            // Spin-wait for bus idle (no interrupt for this, transitions are fast)
-            while i2c.s().read().busy().is_1() {}
+            // There is no bus-idle interrupt on all supported parts. Yield
+            // while waiting for the previous STOP or another master.
+            core::future::poll_fn(|cx| {
+                if i2c.s().read().busy().is_1() {
+                    cx.waker().wake_by_ref();
+                    core::task::Poll::Pending
+                } else {
+                    core::task::Poll::Ready(())
+                }
+            }).await;
+            i2c.s().write(|w| w.iicif()._1().arbl()._1());
             i2c.c1().write(|w| w.iicen()._1().mst()._1().tx()._1());
             let addr_byte = (addr << 1) | if read { 1 } else { 0 };
             i2c.d().write(|w| unsafe { w.data().bits(addr_byte) });
@@ -681,7 +696,7 @@ mod async_impl {
         }
 
         async fn do_transaction_async(
-            &mut self,
+            &self,
             address: u8,
             operations: &mut [Operation<'_>],
         ) -> Result<(), Error> {
@@ -726,6 +741,121 @@ mod async_impl {
         }
     }
 
+    // Releases the bus on a peripheral error or when a transaction is cancelled.
+    struct Transaction<'a, I2C: sealed::I2cInstance>(&'a I2c<I2C>);
+
+    impl<I2C: sealed::I2cInstance> Drop for Transaction<'_, I2C> {
+        fn drop(&mut self) {
+            self.0.stop();
+            regs::<I2C>().s().write(|w| w.iicif()._1().arbl()._1());
+        }
+    }
+
+    use crate::dma::{AsyncDmaTx, DmaChannel, DmaError, DmaSource};
+
+    /// Error from an I2C write using eDMA.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum DmaWriteError {
+        /// I2C address or transfer failure.
+        I2c(Error),
+        /// eDMA channel failure.
+        Dma(DmaError),
+    }
+
+    /// I2C bus with an owned transmit DMA channel and staging buffer.
+    pub struct DmaI2c<I2C: sealed::I2cInstance, const CH: u8> {
+        i2c: I2c<I2C>,
+        tx: AsyncDmaTx<CH>,
+    }
+
+    impl<I2C: sealed::I2cInstance> I2c<I2C> {
+        /// Attach a transmit channel and a nonempty static buffer in DMA-accessible RAM.
+        /// Wire the I2C vector, the channel's DMA vector, and `DMA_Error` to their
+        /// corresponding HAL handlers and unmask them before using this bus.
+        pub fn with_tx_dma<const CH: u8>(
+            self, channel: DmaChannel<CH>, staging: &'static mut [u8],
+        ) -> DmaI2c<I2C, CH> {
+            DmaI2c { i2c: self, tx: AsyncDmaTx::new(channel, staging) }
+        }
+    }
+
+    impl<I2C: sealed::I2cInstance, const CH: u8> DmaI2c<I2C, CH> {
+        /// Write a contiguous register address and payload using eDMA.
+        ///
+        /// This checks the address ACK and each DMA chunk's final ACK. Use
+        /// the regular I2C trait for per-byte NACK detection and readback.
+        /// For an ISSI page, include the register index at the start of
+        /// `bytes` and use a staging buffer large enough for that page.
+        pub async fn write_dma(&mut self, address: u8, mut bytes: &[u8]) -> Result<(), DmaWriteError> {
+            let i2c = regs::<I2C>();
+            self.abort();
+            let transfer = DmaTransaction(self);
+            let bus = &transfer.0.i2c;
+            bus.start_async(address, false).await.map_err(DmaWriteError::I2c)?;
+            let source = if core::ptr::eq(I2C::ptr(), pac::I2c0::PTR) {
+                DmaSource::I2C0
+            } else {
+                // Only I2C0 is available on mk20d5.
+                #[cfg(feature = "mk20d7")]
+                { DmaSource::I2C1 }
+                #[cfg(not(feature = "mk20d7"))]
+                unreachable!()
+            };
+            while let Some((&first, remaining)) = bytes.split_first() {
+                let count = if remaining.is_empty() {
+                    0
+                } else {
+                    let count = transfer.0.tx.stage(remaining, i2c.d().as_ptr() as u32, source);
+                    transfer.0.tx.channel.enable_error_interrupt();
+                    i2c.c1().modify(|_, w| w.dmaen()._1());
+                    count
+                };
+                i2c.d().write(|w| unsafe { w.data().bits(first) });
+                if count != 0 {
+                    transfer.0.tx.channel.wait_complete().await.map_err(DmaWriteError::Dma)?;
+                    i2c.c1().modify(|_, w| w.dmaen()._0());
+                }
+                bus.wait_transfer_async().await.map_err(DmaWriteError::I2c)?;
+                if i2c.s().read().rxak().is_1() {
+                    return Err(DmaWriteError::I2c(Error::DataNack));
+                }
+                bytes = &remaining[count..];
+            }
+            Ok(())
+        }
+
+        fn abort(&mut self) {
+            self.i2c.stop();
+            self.tx.channel.quiesce();
+            regs::<I2C>().s().write(|w| w.iicif()._1().arbl()._1());
+        }
+    }
+
+    struct DmaTransaction<'a, I2C: sealed::I2cInstance, const CH: u8>(&'a mut DmaI2c<I2C, CH>);
+
+    impl<I2C: sealed::I2cInstance, const CH: u8> Drop for DmaTransaction<'_, I2C, CH> {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    impl<I2C: sealed::I2cInstance, const CH: u8> Drop for DmaI2c<I2C, CH> {
+        fn drop(&mut self) {
+            self.abort();
+        }
+    }
+
+    impl<I2C: sealed::I2cInstance, const CH: u8> ErrorType for DmaI2c<I2C, CH> {
+        type Error = Error;
+    }
+
+    impl<I2C: sealed::I2cInstance, const CH: u8> embedded_hal_async::i2c::I2c for DmaI2c<I2C, CH> {
+        async fn transaction(&mut self, address: u8, ops: &mut [Operation<'_>]) -> Result<(), Error> {
+            self.abort();
+            embedded_hal_async::i2c::I2c::transaction(&mut self.i2c, address, ops).await
+        }
+    }
+
     // --- embedded_hal_async::i2c::I2c ---
 
     impl<I2C: sealed::I2cInstance> embedded_hal_async::i2c::I2c<SevenBitAddress> for I2c<I2C> {
@@ -738,18 +868,13 @@ mod async_impl {
                 return Ok(());
             }
 
-            let result = self.do_transaction_async(address, operations).await;
-
-            if result.is_err() {
-                self.stop();
-            }
-
-            result
+            let transaction = Transaction(self);
+            transaction.0.do_transaction_async(address, operations).await
         }
     }
 }
 
 #[cfg(feature = "async")]
-pub use async_impl::on_i2c0_interrupt;
+pub use async_impl::{on_i2c0_interrupt, DmaI2c, DmaWriteError};
 #[cfg(all(feature = "async", feature = "mk20d7"))]
 pub use async_impl::on_i2c1_interrupt;

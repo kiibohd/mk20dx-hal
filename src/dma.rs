@@ -1235,6 +1235,35 @@ mod async_impl {
         AtomicWaker::new(),
     ];
 
+    #[cfg(feature = "embassy-uart-dma")]
+    static DMA_COMPLETIONS: [core::sync::atomic::AtomicU32; NUM_CHANNELS] =
+        [const { core::sync::atomic::AtomicU32::new(0) }; NUM_CHANNELS];
+
+    #[cfg(feature = "embassy-uart-dma")]
+    impl<const CH: u8> DmaChannel<CH> {
+        pub(crate) fn reset_completion_count(&self) {
+            use core::sync::atomic::Ordering;
+            DMA_COMPLETIONS[CH as usize].store(0, Ordering::Relaxed);
+        }
+
+        pub(crate) fn circular_write_count(&self, base: u32, size: u32) -> u32 {
+            use core::sync::atomic::Ordering;
+            cortex_m::interrupt::free(|_| {
+                let dma = dma_regs();
+                let mask = 1 << CH;
+                loop {
+                    let before = dma.int().read().bits() & mask != 0;
+                    let position = self.current_dest_addr().wrapping_sub(base) & (size - 1);
+                    let after = dma.int().read().bits() & mask != 0;
+                    if before == after {
+                        let wraps = DMA_COMPLETIONS[CH as usize].load(Ordering::Relaxed);
+                        return wraps.wrapping_add(u32::from(after)).wrapping_mul(size).wrapping_add(position);
+                    }
+                }
+            })
+        }
+    }
+
     /// Call from a DMA channel interrupt handler. Clears the interrupt flag
     /// and wakes the corresponding waker.
     ///
@@ -1244,11 +1273,31 @@ mod async_impl {
         if (ch as usize) >= DMA_WAKERS.len() {
             return;
         }
-        let dma = dma_regs();
-        // SAFETY: ch is validated above to be within range. The cint field
-        // accepts a channel number to clear a single channel's interrupt flag.
-        dma.cint().write(|w| unsafe { w.cint().bits(ch) });
+        cortex_m::interrupt::free(|_| {
+            let dma = dma_regs();
+            #[cfg(feature = "embassy-uart-dma")]
+            if dma.int().read().bits() & (1 << ch) != 0 {
+                DMA_COMPLETIONS[ch as usize].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }
+            // SAFETY: ch is a valid CINT channel number.
+            dma.cint().write(|w| unsafe { w.cint().bits(ch) });
+        });
         DMA_WAKERS[ch as usize].wake();
+    }
+
+    /// Call from the DMA error interrupt handler when using async DMA.
+    ///
+    /// The channel's error remains latched until its owner handles it. Mask
+    /// its error interrupt in the meantime so the executor can run.
+    pub fn on_dma_error_interrupt() {
+        let dma = dma_regs();
+        let mut pending = dma.err().read().bits() & dma.eei().read().bits();
+        while pending != 0 {
+            let ch = pending.trailing_zeros() as usize;
+            pending &= pending - 1;
+            dma.ceei().write(|w| unsafe { w.ceei().bits(ch as u8) });
+            DMA_WAKERS[ch].wake();
+        }
     }
 
     /// Call from the `DMA_CH0` interrupt handler.
@@ -1356,18 +1405,19 @@ mod async_impl {
             self.enable_interrupt();
             let result = core::future::poll_fn(|cx| {
                 DMA_WAKERS[CH as usize].register(cx.waker());
-                if self.is_complete() {
-                    core::task::Poll::Ready(Ok(()))
-                } else if self.has_error() {
+                if self.has_error() {
                     core::task::Poll::Ready(Err(
                         self.error_status().unwrap_or(DmaError::Cancelled),
                     ))
+                } else if self.is_complete() {
+                    core::task::Poll::Ready(Ok(()))
                 } else {
                     core::task::Poll::Pending
                 }
             })
             .await;
             self.disable_interrupt();
+            self.clear_interrupt();
             self.clear_done();
             result
         }
@@ -1376,7 +1426,8 @@ mod async_impl {
 
 #[cfg(feature = "async")]
 pub use async_impl::{
-    on_dma0_interrupt, on_dma1_interrupt, on_dma2_interrupt, on_dma3_interrupt, on_dma_interrupt,
+    on_dma0_interrupt, on_dma1_interrupt, on_dma2_interrupt, on_dma3_interrupt,
+    on_dma_error_interrupt, on_dma_interrupt,
 };
 #[cfg(all(feature = "async", feature = "mk20d7"))]
 pub use async_impl::{
@@ -1384,3 +1435,54 @@ pub use async_impl::{
     on_dma14_interrupt, on_dma15_interrupt, on_dma4_interrupt, on_dma5_interrupt,
     on_dma6_interrupt, on_dma7_interrupt, on_dma8_interrupt, on_dma9_interrupt,
 };
+
+/// Stops an owned DMA channel before its descriptor or staging memory is reused.
+#[cfg(feature = "async")]
+impl<const CH: u8> DmaChannel<CH> {
+    #[allow(dead_code)]
+    pub(crate) fn quiesce(&mut self) {
+        self.disable_request();
+        while self.is_active() {}
+        self.disable_interrupt();
+        self.disable_error_interrupt();
+        self.clear_interrupt();
+        self.clear_done();
+        self.clear_error();
+    }
+}
+
+/// An owned transmit channel with stable staging storage, including when an
+/// application forgets a pending async write.
+#[cfg(feature = "async")]
+#[allow(dead_code)]
+pub(crate) struct AsyncDmaTx<const CH: u8> {
+    pub(crate) channel: DmaChannel<CH>,
+    buffer: &'static mut [u8],
+}
+
+#[cfg(feature = "async")]
+impl<const CH: u8> AsyncDmaTx<CH> {
+    #[allow(dead_code)]
+    pub(crate) fn new(channel: DmaChannel<CH>, buffer: &'static mut [u8]) -> Self {
+        assert!(!buffer.is_empty());
+        Self { channel, buffer }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn stage(&mut self, bytes: &[u8], register: u32, source: DmaSource) -> usize {
+        self.channel.quiesce();
+        let count = bytes.len().min(self.buffer.len()).min(i16::MAX as usize);
+        assert!(count > 0);
+        self.buffer[..count].copy_from_slice(&bytes[..count]);
+        // SAFETY: The static buffer stays valid and private to this channel.
+        // It is only written after the previous transfer has quiesced.
+        unsafe {
+            self.channel.configure_peripheral_write(
+                self.buffer.as_ptr(), register, TransferSize::Bits8, count as u16,
+            );
+        }
+        self.channel.set_source(source);
+        self.channel.enable_request();
+        count
+    }
+}
