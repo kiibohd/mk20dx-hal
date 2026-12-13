@@ -884,6 +884,20 @@ Hardware: NXP FRDM-K20D50M (`MK20DX128VLH5`, `SIM_SDID = 0x00001015`, 8 MHz crys
 - [x] **USB Device Charger Detection (`src/usbdcd.rs`)**: `UsbdcdExt` (auto-configures `USBDCD_CLOCK` from `clocks.bus_clk()`), `ChargerType` (`StandardHost`/SDP, `ChargingHost`/CDP, `DedicatedCharger`/DCP), `SequencePhase`, `detect_blocking()`, and `#[cfg(feature = "async")]` `on_usbdcd_interrupt()` / `detect_async()`.
 - [x] **Hardware validation (`examples/frdm-k20d50m-verify/src/bin/phase4.rs`)**: verified on FRDM-K20D50M (`CMT` 38 kHz Time burst timed at 115 µs for 110 µs + async 4 IRQs + Baseband + FSK + IRO latch, `I2S0` 12 MHz MCLK + TX master & RX sync-to-TX blocking + concurrent full-duplex async `tx_irqs=5`/`rx_irqs=4`, and `USBDCD` live `J11` blocking & async `Ok(ChargerType::StandardHost)` with `USBDCD` IRQ).
 
+### Phase 5 — Complete DMA Support Across Every DMAMUX Peripheral — COMPLETE (2026-12-13)
+
+- [x] **eDMA & DMAMUX core completions (`src/dma.rs`)**: added `BandwidthControl` (`None`/`Stall4`/`Stall8`), `DmaChannel::set_source_periodic()` (`CHCFG[TRIG]=1` for PIT0–3 on Ch 0–3), `set_bandwidth_control()`, `set_source_modulo()` (`ATTR[SMOD]`), `set_dest_modulo()`, `unsafe set_minor_loop_offset()` (`CR[EMLM]=1`, `NBYTES_MLOFFYES`), `current_source_addr()`, `remaining_major_iterations()`, and `#[cfg(feature = "async")]` `DmaTransfer::wait_async()` + `DmaReadTransfer::wait_async()`.
+- [x] **I2C TX & RX DMA (`src/i2c.rs`)**: added `DmaI2cError`, `data_dma_addr()`, `dma_source()`, blocking `write_dma_blocking()`, `read_dma_blocking()`, `write_read_dma_blocking()` (RM §44.4.9: sets both `IICIE=1` and `DMAEN=1`; DMA reads `N-2` bytes, CPU issues penultimate `TXAK=1` NACK + `STOP`), fixed `DmaI2c::write_dma()` to also assert `IICIE=1`, and added `#[cfg(feature = "async")]` `read_dma_async()` / `write_read_dma_async()`.
+- [x] **SPI & FTM DMA (`src/spi.rs`, `src/pwm.rs`)**: added SPI full-duplex `transfer_dma()` + `#[cfg(feature = "async")]` `write_dma_async()`/`read_dma_async()`/`transfer_dma_async()`; added `FtmChannel::value_dma_addr()`, `dma_source()` (slots 24–35), `write_duty_dma()`, and `capture_dma()` (documenting RM §35.3.7 `CnSC` write-buffer coherency latch rule when `FTMEN=0`).
+- [x] **Remaining DMAMUX peripheral DMA (`src/cmp.rs`, `src/pdb.rs`, `src/gpio.rs`, `src/cmt.rs`, `src/i2s.rs`, `src/adc.rs`)**:
+  - `CMP`: `dma_source()` (slots 42–44), `enable_dma(CmpEdge)` (w1c-safe `SCR`), `disable_dma()`.
+  - `PDB0`: `dma_source()` (slot 48), `enable_dma()`, `disable_dma()`.
+  - `PORT`/`GPIO`: `DmaEdge`, `Pin::clear_interrupt_flag()`, `Pin::set_dma_trigger(DmaEdge)`, `Pin::dma_source()` (slots 49–53).
+  - `CMT`: `dma_source()` (slot 47), `encode_cycle()`, `transmit_dma()` (4-byte minor loop with eDMA `MLOFF = -4` wrapping `CMD1..CMD4`).
+  - `I2S0`/SAI: `I2sTx::dma_source()` (slot 15), `write_dma()`, `I2sRx::dma_source()` (slot 14), `read_dma()` (pre-enable safe to prevent initial `TCSR[FEF]` underrun).
+  - `ADC`: `#[cfg(feature = "async")]` `read_dma_async()`.
+- [x] **Hardware validation (`examples/frdm-k20d50m-verify/src/bin/phase5.rs`)**: all 13 DMA verification checks passed on FRDM-K20D50M (PIT0 `TRIG=1` + `ALWAYS_ON0` 257 µs holdoff & `UART2_TX` per-byte pacing `4 x 300 µs = 1206 µs`, `BWC=Stall4`, `SMOD` circular wrap, `I2C0` TX/RX blocking & async DMA against onboard MMA8451Q `@0x1D`, `FTM0_CH2` PWM duty DMA, `ADC0` async DMA burst, `CMP0` 4/4 rising-edge DMA, `PDB0` 6/6 IDLY DMA, `PORTD` PTD4 4/4 GPIO edge DMA, `CMT` DMA + `MLOFF -4`, `I2S0` concurrent full-duplex TX+RX DMA, `SPI0` full-duplex async DMA, `UART2` TX DMA).
+
 ---
 
 ## Decisions Log
