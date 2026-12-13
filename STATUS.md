@@ -845,6 +845,16 @@ Hardware: NXP FRDM-K20D50M (`MK20DX128VLH5`, `SIM_SDID = 0x00001015`, 8 MHz crys
 - [x] **FRDM-K20D50M verification harness (`examples/frdm-k20d50m-verify/`)**: passed clocks, VLPR, 1 KB flash + `embassy-flash`, eDMA ch0 memcpy, CRC-32 (`0xCBF43926`), and RGB LED on hardware.
 - [x] **Embassy USB CDC on `mk20d5` (`examples/embassy-usb-cdc`, `frdm-8mhz`, `usb-endpoints-4`)**: enumerated as `cafe:4020` through Beagle 12 and passed bidirectional CDC echo (13 B, exact 64 B, 150 B multi-packet).
 
+### Phase 1 — System, Reset, Power, Cache & Register Files — COMPLETE (2026-12-12)
+
+- [x] **`SIM` utilities & USB Voltage Regulator (`src/sim.rs`)**: non-consuming `SimExt` for 128-bit `unique_id()`, `device_id()`, `CLKOUT`/`RTC_CLKOUT`, USB voltage regulator (`SOPT1`/`SOPT1CFG`, RM Ch. 42), and ADC alternate hardware trigger routing (`SOPT7`).
+- [x] **`RCM` (`src/rcm.rs`)**: `RcmExt` for decoded `SRS0`/`SRS1` reset reasons, reset pin filter (`RPFC`/`RPFW`), and EzPort boot flag (`MR`).
+- [x] **`RFVBAT` & `RFSYS` (`src/regfile.rs`)**: 32-byte persistent register files with word/byte-slice read/write/clear.
+- [x] **`PMC` (`src/pmc.rs`)**: `PmcExt` for `LVD`/`LVW` thresholds & flags, bandgap buffer (`BGBE`, plus `BGEN` on `mk20d7`), `REGONS`, `ACKISO` VLLS pin-isolation release, and `#[cfg(feature = "async")]` `on_lvd_lvw_interrupt()` / `wait_lvw()`.
+- [x] **`FMC` (`src/fmc.rs`)**: `FmcExt` for Bank 0/1 cache & prefetch config, replacement policy, way locking, wait-state readback, and automatic cache/speculation invalidation wired into `src/flash.rs` after every erase/program.
+- [x] **`SMC` & `LLWU` completions (`src/power.rs`, `src/llwu.rs`)**: added `StopMode::Vlls0 { por_detect }` on `mk20d5`, `LlwuModule::Tsi` (`WUME4`), `CMP1` support on `mk20d5`, `FILT1`/`FILT2` digital pin filters, `LLWU_RST` config, and `#[cfg(feature = "async")]` `on_llwu_interrupt()`.
+- [x] **Hardware validation (`examples/frdm-k20d50m-verify/src/bin/phase1.rs`)**: verified on FRDM-K20D50M (`UID`, `SDID`, `CLKOUT`, `USBREG`, `SOPT7`, `RCM` SW reset + filter, `RFSYS`/`RFVBAT` persistence, `FMC` cache + flash coherence, `PMC`, `SMC` Wait + real `LLS` sleep & `LLWU` LPTMR wakeup).
+
 ---
 
 ## Decisions Log
