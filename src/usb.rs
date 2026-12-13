@@ -364,20 +364,21 @@ fn bdt_write(idx: usize, desc: u32, addr: u32) {
 // Endpoint state
 // ---------------------------------------------------------------------------
 
+const fn is_isochronous(ep_type: Option<EndpointType>) -> bool {
+    matches!(ep_type, Some(EndpointType::Isochronous { .. }))
+}
+
 #[derive(Clone, Copy)]
 struct EndpointState {
     ep_type: Option<EndpointType>,
-    #[cfg(feature = "embassy-usb")]
     tx_hardware_odd: bool,
-    #[cfg(feature = "embassy-usb")]
     rx_hardware_odd: bool,
-    #[cfg(feature = "embassy-usb")]
     rx_even_data1: bool,
     max_packet_size: u16,
     stalled_in: bool,
     stalled_out: bool,
     // DATA0/DATA1 toggle tracking, TX only. The RX toggle follows from the
-    // bank: see rx_bank_data1().
+    // bank and `rx_even_data1`: see rx_bank_data1().
     tx_data_toggle: bool,
     // Ping-pong bank tracking. TX only: firmware picks the TX bank, but the
     // controller picks the RX bank, so RX needs no counter — see read().
@@ -403,11 +404,8 @@ impl EndpointState {
             rx_buf: NO_BUF,
             tx_buf: NO_BUF,
             ep_type: None,
-            #[cfg(feature = "embassy-usb")]
             tx_hardware_odd: false,
-            #[cfg(feature = "embassy-usb")]
             rx_hardware_odd: false,
-            #[cfg(feature = "embassy-usb")]
             rx_even_data1: false,
             max_packet_size: 0,
             stalled_in: false,
@@ -695,9 +693,14 @@ impl UsbBus {
     }
 
     /// Arm an RX buffer descriptor for the given endpoint, expecting `data1`.
+    /// Isochronous endpoints always use `DATA0` with `DTS = 0` (RM §41.5.2.1).
     /// Does nothing for an endpoint with no OUT direction allocated.
     fn arm_rx(&self, ep: usize, odd: bool, data1: bool) {
-        self.arm_rx_with_toggle(ep, odd, data1, true);
+        if is_isochronous(self.inner().endpoints[ep].ep_type) {
+            self.arm_rx_with_toggle(ep, odd, false, false);
+        } else {
+            self.arm_rx_with_toggle(ep, odd, data1, true);
+        }
     }
 
     fn arm_rx_with_toggle(&self, ep: usize, odd: bool, data1: bool, verify_toggle: bool) {
@@ -717,34 +720,39 @@ impl UsbBus {
     }
 
     /// Arm both RX banks of an endpoint, as after a bus reset.
-    ///
-    /// With DTS set, a packet whose DATA0/DATA1 PID does not match the bank
-    /// is dropped. The controller alternates banks and the host alternates
-    /// the PID, so on a bulk or interrupt endpoint EVEN always takes DATA0
-    /// and ODD always takes DATA1 (usb_dev.c: `BDT_DESC(64, 0)` on EVEN,
-    /// `BDT_DESC(64, 1)` on ODD). Arming both with DATA0 drops every
-    /// second OUT packet. A control endpoint starts with DATA0 in both
-    /// banks for the SETUP (usb_dev.c USBRST handler).
     fn arm_rx_both(&self, ep: usize) {
-        let control = self.inner().endpoints[ep].ep_type == Some(EndpointType::Control);
+        let ep_type = self.inner().endpoints[ep].ep_type;
+        if is_isochronous(ep_type) {
+            self.arm_rx(ep, false, false);
+            self.arm_rx(ep, true, false);
+            return;
+        }
+        let control = ep_type == Some(EndpointType::Control);
         self.arm_rx(ep, false, false);
         self.arm_rx(ep, true, !control);
+    }
+
+    /// Arm both RX banks using the current `rx_even_data1` toggle phase.
+    fn arm_rx_both_synced(&self, ep: usize) {
+        let even_data1 = self.inner().endpoints[ep].rx_even_data1;
+        self.arm_rx(ep, false, even_data1);
+        self.arm_rx(ep, true, !even_data1);
     }
 
     /// The PID that the next packet into this RX bank carries, after the
     /// bank completed a packet.
     ///
-    /// Bulk and interrupt: fixed by the bank, as in `arm_rx_both()`. Control:
-    /// DATA1 for every re-arm, which is what usb_dev.c does after a SETUP
-    /// and after an OUT on EP0 (`BDT_DESC(EP0_SIZE, DATA1)`). A SETUP is
-    /// received whatever the bank expects.
+    /// Both `usb-device` and `embassy-usb` derive the expected DATA0/DATA1 PID
+    /// from `rx_even_data1 ^ odd` so EP0 multi-packet OUT data stages and
+    /// post-SETUP status OUT ZLPs alternate DATA1 → DATA0 → DATA1 accurately,
+    /// while bulk/interrupt endpoints alternate DATA0/DATA1 across EVEN/ODD.
+    /// Isochronous endpoints always expect DATA0 with DTS disabled.
     fn rx_bank_data1(&self, ep: usize, odd: bool) -> bool {
         let state = &self.inner().endpoints[ep];
-        #[cfg(feature = "embassy-usb")]
-        if self.embassy_mode {
-            return state.rx_even_data1 ^ odd;
+        if is_isochronous(state.ep_type) {
+            return false;
         }
-        state.ep_type == Some(EndpointType::Control) || odd
+        state.rx_even_data1 ^ odd
     }
 
     /// Configure endpoint 0 for control transfers after reset.
@@ -1000,6 +1008,7 @@ impl UsbBusTrait for UsbBus {
             };
 
             let is_control = ep_type == EndpointType::Control;
+            let handshake = !is_isochronous(Some(ep_type));
             // Enable only the directions that were allocated (they have
             // buffers), as usb_dev.c does with ENDPOINT_TRANSMIT_ONLY /
             // RECEIVE_ONLY.
@@ -1010,7 +1019,7 @@ impl UsbBusTrait for UsbBus {
             self.arm_rx_both(i);
 
             usb.endpt(i).write(|w| {
-                let w = w.ephshk().set_bit()
+                let w = w.ephshk().bit(handshake)
                           .eptxen().bit(tx)
                           .eprxen().bit(rx);
                 if !is_control {
@@ -1073,19 +1082,23 @@ impl UsbBusTrait for UsbBus {
             core::ptr::copy_nonoverlapping(buf.as_ptr(), tx_buf, len);
         }
 
-        // Build descriptor and hand to USB
+        // Build descriptor and hand to USB.
+        // Isochronous endpoints always send DATA0 with DTS disabled (RM §41.5.2.1).
+        let isoc = is_isochronous(state.ep_type);
         let desc = make_bd_desc(
             len as u16,
-            state.tx_data_toggle,
-            true, // OWN
-            true, // DTS
+            if isoc { false } else { state.tx_data_toggle },
+            true,  // OWN
+            !isoc, // DTS
             false,
         );
 
         bdt_write(idx, desc, tx_buf as u32);
 
         // Toggle for next transfer
-        state.tx_data_toggle = !state.tx_data_toggle;
+        if !isoc {
+            state.tx_data_toggle = !state.tx_data_toggle;
+        }
         state.tx_odd = !state.tx_odd;
 
         Ok(len)
@@ -1136,25 +1149,34 @@ impl UsbBusTrait for UsbBus {
             // A SETUP cancels whatever control transfer was in flight. Drop
             // any TX descriptor still owned by the controller, or a leftover
             // IN from an abandoned transfer answers the next IN token with
-            // stale data. Matches usb_dev.c, which zeroes both EP0 TX BDs
-            // on every SETUP.
+            // stale data.
             bdt_write(bdt_index(ep, true, false), 0, 0);
             bdt_write(bdt_index(ep, true, true), 0, 0);
-            // NOTE: `tx_odd` is deliberately NOT reset here. Clearing the
-            // descriptors does not move the controller's own TX ping-pong
-            // pointer — it never consumed those banks — so forcing the
-            // software pointer back to EVEN would desynchronise the two.
-            // usb_dev.c leaves `ep0_tx_bdt_bank` alone on SETUP for the same
-            // reason; it only resets it on bus reset, alongside ODDRST.
+            // Re-sync software TX ping-pong bank to the hardware's next TX bank:
+            // if an abandoned IN packet was queued (e.g. 8-byte EP0 multi-packet
+            // descriptor cut short by the host), `tx_odd` had already flipped
+            // while hardware never consumed that bank.
+            state.tx_odd = state.tx_hardware_odd;
             // The first IN after a SETUP is always DATA1.
             state.tx_data_toggle = true;
+            // The first OUT after a SETUP (Status OUT ZLP or first data OUT
+            // packet) lands in `rx_hardware_odd` and is always DATA1; the
+            // opposite bank expects DATA0 for multi-packet OUT data stages.
+            state.rx_even_data1 = !state.rx_hardware_odd;
+            state.stalled_in = false;
+            state.stalled_out = false;
+            // Re-arm BOTH EP0 RX banks with the synced DATA1/DATA0 phase, clear
+            // EP0 STALL, and only THEN unfreeze CTL[TXSUSPENDTOKENBUSY].
+            self.arm_rx_both_synced(ep);
+            let usb = usb_regs();
+            usb.endpt(ep).modify(|_, w| w.epstall().clear_bit());
+            usb.ctl().write(|w| w.usbensofen()._1());
+        } else {
+            // Re-arm the bank that just completed. The controller owns the
+            // ping-pong sequence, so the bank to give back is always the one it
+            // just handed us (`rx_complete_odd`).
+            self.arm_rx(ep, odd, self.rx_bank_data1(ep, odd));
         }
-
-        // Re-arm the bank that just completed. The controller owns the
-        // ping-pong sequence, so the bank to give back is always the one it
-        // just handed us (`rx_complete_odd`) — never a separately tracked
-        // counter, which desynchronises after the first packet.
-        self.arm_rx(ep, odd, self.rx_bank_data1(ep, odd));
 
         // The other bank completed too while this one waited: it is next.
         let state = &mut self.inner_mut().endpoints[ep];
@@ -1176,6 +1198,9 @@ impl UsbBusTrait for UsbBus {
 
         let inner = self.inner_mut();
         let state = &mut inner.endpoints[ep];
+        if is_isochronous(state.ep_type) {
+            return;
+        }
 
         match ep_addr.direction() {
             UsbDirection::In => state.stalled_in = stalled,
@@ -1193,10 +1218,9 @@ impl UsbBusTrait for UsbBus {
             match ep_addr.direction() {
                 UsbDirection::In => state.tx_data_toggle = false,
                 UsbDirection::Out => {
-                    // Re-arm both banks, as after a reset. The PID stays
-                    // tied to the bank (see arm_rx_both()), as in usb_dev.c,
-                    // which does not touch the RX BDs on CLEAR_FEATURE.
-                    self.arm_rx_both(ep);
+                    // Align DATA0 with whichever RX bank hardware will use next.
+                    state.rx_even_data1 = state.rx_hardware_odd;
+                    self.arm_rx_both_synced(ep);
                 }
             }
         }
@@ -1333,13 +1357,10 @@ impl UsbBusTrait for UsbBus {
             let inner = self.inner_mut();
             let state = &mut inner.endpoints[ep];
 
-            #[cfg(feature = "embassy-usb")]
-            if self.embassy_mode {
-                if is_tx {
-                    state.tx_hardware_odd = !is_odd;
-                } else {
-                    state.rx_hardware_odd = !is_odd;
-                }
+            if is_tx {
+                state.tx_hardware_odd = !is_odd;
+            } else {
+                state.rx_hardware_odd = !is_odd;
             }
             if is_tx {
                 // IN transfer complete
@@ -1356,22 +1377,11 @@ impl UsbBusTrait for UsbBus {
                     state.rx_ready = true;
                     state.rx_complete_odd = is_odd;
                     state.rx_queued = None;
-                    #[cfg(feature = "embassy-usb")]
-                    if self.embassy_mode {
-                        break;
-                    }
-                    // After SETUP, unfreeze (clear TXSUSPENDTOKENBUSY).
-                    // Whole-register write — see reset(). This both clears
-                    // the freeze and leaves USBENSOFEN set.
-                    usb.ctl().write(|w| w.usbensofen()._1());
-                    // Stop here. Clearing the freeze lets the controller run
-                    // again, so continuing the loop could consume the status
-                    // stage of this very transfer before usb-device has read
-                    // the SETUP — and a second SETUP would overwrite
-                    // `rx_complete_odd`, losing the first packet. The
-                    // reference driver handles one token per interrupt for
-                    // the same reason. Remaining tokens are picked up by the
-                    // next poll().
+                    // Stop here while CTL[TXSUSPENDTOKENBUSY] remains frozen.
+                    // `read()` will cancel any stale TX BDs, re-arm both EP0 RX
+                    // banks with synced DATA1/DATA0 toggles, clear EP0 STALL,
+                    // and then clear TXSUSPENDTOKENBUSY so the next stage runs
+                    // cleanly without racing abandoned packets.
                     break;
                 }
 

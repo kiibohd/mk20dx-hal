@@ -64,7 +64,6 @@ impl State {
         if !self.active {
             return;
         }
-        let usb = usb_regs();
         match self.usb.poll() {
             PollResult::None => {}
             PollResult::Reset => {
@@ -102,15 +101,10 @@ impl State {
                 if ep_setup & 1 != 0 {
                     self.invalidate_control();
                     let mut packet = [0; EP_BUF_SIZE];
+                    // `UsbBus::read()` handles TX BD cancellation, tx_odd sync,
+                    // dual-bank DATA1/DATA0 RX re-arming, EP0 STALL clear, and
+                    // unfreezing CTL[TXSUSPENDTOKENBUSY].
                     let length = self.usb.read(ep0_out(), &mut packet);
-                    let ep = &mut self.usb.inner_mut().endpoints[0];
-                    ep.tx_odd = ep.tx_hardware_odd;
-                    ep.rx_even_data1 = !ep.rx_hardware_odd;
-                    ep.stalled_in = false;
-                    ep.stalled_out = false;
-                    self.usb.arm_rx_both_embassy(0);
-                    usb.endpt(0).modify(|_, w| w.epstall().clear_bit());
-                    usb.ctl().write(|w| w.usbensofen()._1());
                     if length == Ok(8) {
                         self.setup = Some(packet[..8].try_into().unwrap());
                     }
@@ -158,11 +152,12 @@ impl State {
         if enabled {
             self.enabled |= mask;
             self.reinitialize(addr);
+            let handshake = !is_isochronous(self.usb.inner().endpoints[ep].ep_type);
             register.write(|w| {
                 w.epctldis()
                     .set_bit()
                     .ephshk()
-                    .set_bit()
+                    .bit(handshake)
                     .eptxen()
                     .bit(addr.is_in())
                     .eprxen()
@@ -189,16 +184,8 @@ impl State {
             state.rx_queued = None;
             state.rx_even_data1 = state.rx_hardware_odd;
             state.stalled_out = false;
-            self.usb.arm_rx_both_embassy(ep);
+            self.usb.arm_rx_both_synced(ep);
         }
-    }
-}
-
-impl UsbBus {
-    fn arm_rx_both_embassy(&self, ep: usize) {
-        let even_data1 = self.inner().endpoints[ep].rx_even_data1;
-        self.arm_rx(ep, false, even_data1);
-        self.arm_rx(ep, true, !even_data1);
     }
 }
 
@@ -278,7 +265,11 @@ impl Driver {
         let hardware_type = match ty {
             driver::EndpointType::Bulk => EndpointType::Bulk,
             driver::EndpointType::Interrupt => EndpointType::Interrupt,
-            _ => return Err(EndpointAllocError),
+            driver::EndpointType::Isochronous => EndpointType::Isochronous {
+                synchronization: usb_device::endpoint::IsochronousSynchronizationType::NoSynchronization,
+                usage: usb_device::endpoint::IsochronousUsageType::Data,
+            },
+            driver::EndpointType::Control => return Err(EndpointAllocError),
         };
         if size == 0 || size > EP_BUF_SIZE as u16 {
             return Err(EndpointAllocError);
@@ -769,13 +760,7 @@ mod tests {
         assert!(usb.alloc(Direction::In, bulk, None, 0, 0).is_err());
         assert!(usb.alloc(Direction::In, bulk, None, 65, 0).is_err());
         assert!(usb
-            .alloc(
-                Direction::In,
-                driver::EndpointType::Isochronous,
-                None,
-                64,
-                1
-            )
+            .alloc(Direction::In, driver::EndpointType::Control, None, 64, 0)
             .is_err());
 
         let first = usb.alloc(Direction::In, bulk, None, 64, 0).unwrap();
@@ -783,7 +768,18 @@ mod tests {
         assert!(usb
             .alloc(Direction::Out, bulk, Some(out_ep1), 64, 0)
             .is_err());
-        assert_eq!(usb.usb.inner().next_buf, 6);
+        let isoc = usb
+            .alloc(
+                Direction::In,
+                driver::EndpointType::Isochronous,
+                None,
+                64,
+                1,
+            )
+            .unwrap();
+        assert_eq!(isoc.addr.index(), 2);
+        assert_eq!(isoc.ep_type, driver::EndpointType::Isochronous);
+        assert_eq!(usb.usb.inner().next_buf, 8);
     }
 
     #[test]
