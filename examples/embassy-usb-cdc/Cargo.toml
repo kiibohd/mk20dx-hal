@@ -9,6 +9,7 @@ default = ["mk20d7"]
 mk20d5 = ["mk20dx-hal/mk20d5"]
 mk20d7 = ["mk20dx-hal/mk20d7"]
 usb-endpoints-4 = ["mk20dx-hal/usb-endpoints-4"]
+frdm-8mhz = []
 
 [dependencies]
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }

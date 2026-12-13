@@ -826,6 +826,27 @@ Reference: K20 ref manual chapters 6 (PMC), 7 (LLWU), 8 (RCM), 15 (SMC)
 
 ---
 
+## Phase 22: MK20D5 (`FRDM-K20D50M`) Bring-Up & Full Datasheet Coverage — IN PROGRESS
+
+See [docs/MK20D5_FRDM_PLAN.md](docs/MK20D5_FRDM_PLAN.md) for the full 49-chapter RM audit, DMAMUX coverage matrix, and phased plan.
+
+### Phase 0 — FRDM-K20D50M Bring-Up & Critical `mk20d5` Fixes — COMPLETE (2026-12-12)
+
+Hardware: NXP FRDM-K20D50M (`MK20DX128VLH5`, `SIM_SDID = 0x00001015`, 8 MHz crystal `Y1`), OpenSDA reflashed to ARMmbed DAPLink v0257 CMSIS-DAP (`0d28:0204`), K20 target USB (`J11`) routed through Total Phase Beagle USB 12.
+
+- [x] **Flash `mk20d5` 1 KB sector size & FCCOB byte-order bug fixed (`src/flash.rs`)**
+  - Fixed `SECTOR_SIZE`: `1024` on `mk20d5` (K20P64M50SF0RM §3.5.1.2) vs `2048` on `mk20d7`; kept `SAFETY_FLOOR = 0x800` to protect both sector 0 (vectors) and sector 1 (flash config field at `0x400`).
+  - **Real hardware bug caught & fixed:** `program_longword()` previously wrote `data[0..4]` into `FCCOB4..FCCOB7` instead of `FCCOB7..FCCOB4` (big-endian FTFL vs little-endian Cortex-M), byte-swapping every 4-byte flash write on both variants.
+  - Verified on FRDM-K20D50M: erasing sector 127 (`0x1FC00`, 1 KB) leaves sector 126 (`0x1F800`) intact; both sync `NorFlash` and `embassy-flash` async `NorFlash` verified on hardware.
+- [x] **Clock tree generalized & `mk20d5` VLPR fixed (`src/clocks.rs`, `src/usb.rs`)**
+  - Added `CrystalFreq` (`Mhz8`, `Mhz16`, `Custom`), `OscConfig` (`teensy_16mhz()`, `frdm_8mhz()`), `ClockSpeed` on `mk20d5` (`Mhz48`, `Mhz50`), `FeiSpeed` (`Mhz21`, `Mhz48`), `freeze_with_osc()`, and `freeze_fei()`.
+  - Fixed `enter_blpi()` to explicitly set `MCG_SC[FCRDIV] = /1` (4 MHz Fast IRC; reset default was `/2` = 2 MHz) and use `OUTDIV1 = /2` (2 MHz core, 1 MHz bus, 1 MHz flash) on `mk20d5` per VLPR spec.
+  - Verified on FRDM-K20D50M across PEE 48 MHz, PEE 50 MHz, and FEI ~48 MHz (PIT/SysTick + independent LPTMR LPO 1 kHz crosschecks + full VLPR entry/exit round-trip).
+- [x] **FRDM-K20D50M verification harness (`examples/frdm-k20d50m-verify/`)**: passed clocks, VLPR, 1 KB flash + `embassy-flash`, eDMA ch0 memcpy, CRC-32 (`0xCBF43926`), and RGB LED on hardware.
+- [x] **Embassy USB CDC on `mk20d5` (`examples/embassy-usb-cdc`, `frdm-8mhz`, `usb-endpoints-4`)**: enumerated as `cafe:4020` through Beagle 12 and passed bidirectional CDC echo (13 B, exact 64 B, 150 B multi-packet).
+
+---
+
 ## Decisions Log
 
 | Date | Decision | Rationale |

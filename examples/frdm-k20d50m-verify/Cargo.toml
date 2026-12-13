@@ -1,0 +1,27 @@
+[package]
+name = "frdm-k20d50m-verify"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[features]
+default = ["clock-48mhz"]
+clock-48mhz = []
+clock-50mhz = []
+clock-fei48 = []
+
+[dependencies]
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7"
+embassy-futures = "0.1"
+embedded-hal = "1.0"
+embedded-storage = "0.3"
+embedded-storage-async = "0.4"
+mk20dx-hal = { path = "../..", default-features = false, features = ["mk20d5", "rt", "critical-section", "async", "embassy-flash", "usb-endpoints-4"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = "s"
+lto = true

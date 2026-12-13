@@ -68,6 +68,14 @@ async fn main(_spawner: embassy_executor::Spawner) {
     let osc = dp.osc0;
     #[cfg(feature = "mk20d7")]
     let osc = dp.osc;
+    #[cfg(all(feature = "mk20d5", feature = "frdm-8mhz"))]
+    let clocks = dp.mcg.constrain().freeze_with_osc(
+        mk20dx_hal::clocks::ClockSpeed::Mhz48,
+        mk20dx_hal::clocks::OscConfig::frdm_8mhz(),
+        osc,
+        &dp.sim,
+    );
+    #[cfg(not(all(feature = "mk20d5", feature = "frdm-8mhz")))]
     let clocks = dp.mcg.constrain().freeze(osc, &dp.sim);
     let portd = dp.portd.split(dp.ptd, &dp.sim);
     let mut wake_pin = portd.pd0.into_pull_up_input();
