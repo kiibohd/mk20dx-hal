@@ -52,6 +52,7 @@ pub use crate::pac::{Peripherals, NVIC_PRIO_BITS};
 pub mod adc;
 pub mod clocks;
 pub mod cmp;
+pub mod cmt;
 pub mod crc_module;
 #[cfg(feature = "mk20d7")]
 pub mod dac;
@@ -64,6 +65,7 @@ pub mod flash_config;
 pub mod fmc;
 pub mod gpio;
 pub mod i2c;
+pub mod i2s;
 // No feature gate needed — PDB0 exists on both mk20d5 and mk20d7
 pub mod llwu;
 pub mod lptmr;
@@ -82,6 +84,7 @@ pub mod timer;
 pub mod tsi;
 pub mod uart;
 pub mod usb;
+pub mod usbdcd;
 pub mod vref;
 pub mod watchdog;
 
