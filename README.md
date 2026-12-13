@@ -158,7 +158,21 @@ RMK storage. Reserve the storage sectors in the firmware linker script and
 point RMK at that region. The erase size is 2 KiB. Erase and program commands
 execute from RAM with interrupts masked while each command is active.
 
-## USB remote wakeup
+## Embassy USB
+
+Enable `embassy-usb` and pass `usb::embassy::Driver` to an Embassy USB
+builder. Bind the USB0 vector to `usb::embassy::on_interrupt()` before
+constructing the driver. The driver unmasks USB0 when the device starts.
+Supply a critical-section implementation, for example
+`cortex-m/critical-section-single-core`. Use 64 bytes for EP0.
+
+The driver supports full-speed bulk and interrupt endpoints. USB0 has
+one stall bit per endpoint number, so each IN or OUT direction uses a
+separate number. With `usb-endpoints-4`, EP0 leaves three numbers for
+class endpoints. For `Driver::with_buffers`, budget four buffers for
+EP0 plus two per class endpoint and subtract `UsbBus::TAIL_BUFFERS`.
+
+### USB remote wakeup
 
 With Embassy, use `UsbDevice::remote_wakeup().await` and advertise remote
 wakeup in the USB configuration. With `usb-device`, set
@@ -167,6 +181,8 @@ wakeup in the USB configuration. With `usb-device`, set
 polls the device. Both paths require the host to arm remote wakeup.
 Keep USB and the configured core clock running during suspend so the
 controller can signal resume.
+
+For the Teensy bench procedure, see [USB host validation](STRATEGY.md#127-usb-host-validation).
 
 ## Building
 
