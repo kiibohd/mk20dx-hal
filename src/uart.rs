@@ -1057,9 +1057,16 @@ mod async_impl {
         let s1 = uart.s1().read();
         let wakers = wakers_for(UART::ptr());
 
-        // Wake RX task if data available or error
-        if s1.rdrf().is_full() || s1.or().is_overrun() || s1.fe().is_error() || s1.nf().is_noise() || s1.pf().is_error()
+        // Wake RX task if data available or error (when not in RX DMA mode).
+        // Disable RIE to prevent a level-triggered IRQ storm before the task reads D.
+        if (s1.rdrf().is_full()
+            || s1.or().is_overrun()
+            || s1.fe().is_error()
+            || s1.nf().is_noise()
+            || s1.pf().is_error())
+            && !uart.c5().read().rdmas().bit_is_set()
         {
+            uart.c2().modify(|_, w| w.rie().disabled());
             wakers.rx.wake();
         }
         // Wake TX task if transmit buffer empty
@@ -1134,13 +1141,14 @@ mod async_impl {
             }
             let wakers = wakers_for(UART::ptr());
             let uart = regs::<UART>();
-            // Enable RX interrupt
-            uart.c2().modify(|_, w| w.rie().enabled());
             let result = core::future::poll_fn(|cx| {
                 wakers.rx.register(cx.waker());
                 match nb_read::<UART>() {
                     Ok(byte) => core::task::Poll::Ready(Ok(byte)),
-                    Err(nb::Error::WouldBlock) => core::task::Poll::Pending,
+                    Err(nb::Error::WouldBlock) => {
+                        uart.c2().modify(|_, w| w.rie().enabled());
+                        core::task::Poll::Pending
+                    }
                     Err(nb::Error::Other(e)) => core::task::Poll::Ready(Err(e)),
                 }
             })
@@ -1227,12 +1235,14 @@ mod async_impl {
             }
             let wakers = wakers_for(UART::ptr());
             let uart = regs::<UART>();
-            uart.c2().modify(|_, w| w.rie().enabled());
             let result = core::future::poll_fn(|cx| {
                 wakers.rx.register(cx.waker());
                 match nb_read::<UART>() {
                     Ok(byte) => core::task::Poll::Ready(Ok(byte)),
-                    Err(nb::Error::WouldBlock) => core::task::Poll::Pending,
+                    Err(nb::Error::WouldBlock) => {
+                        uart.c2().modify(|_, w| w.rie().enabled());
+                        core::task::Poll::Pending
+                    }
                     Err(nb::Error::Other(e)) => core::task::Poll::Ready(Err(e)),
                 }
             })
