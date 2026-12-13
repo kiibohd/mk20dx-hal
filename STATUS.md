@@ -826,7 +826,7 @@ Reference: K20 ref manual chapters 6 (PMC), 7 (LLWU), 8 (RCM), 15 (SMC)
 
 ---
 
-## Phase 22: MK20D5 (`FRDM-K20D50M`) Bring-Up & Full Datasheet Coverage — IN PROGRESS
+## Phase 22: MK20D5 (`FRDM-K20D50M`) Bring-Up & Full Datasheet Coverage — COMPLETE
 
 See [docs/MK20D5_FRDM_PLAN.md](docs/MK20D5_FRDM_PLAN.md) for the full 49-chapter RM audit, DMAMUX coverage matrix, and phased plan.
 
@@ -909,6 +909,17 @@ Hardware: NXP FRDM-K20D50M (`MK20DX128VLH5`, `SIM_SDID = 0x00001015`, 8 MHz crys
   - Root-caused and fixed 3 compounding EP0 bugs in `usb-device` mode: (1) synced `tx_odd = tx_hardware_odd` unconditionally on `PID_SETUP` so cancelled multi-packet IN BDs never desync TX ping-pong; (2) synced `rx_even_data1 = !rx_hardware_odd` and re-armed both EP0 RX banks on `SETUP` so post-SETUP Status OUT (`DATA1`) and multi-packet Control OUT (`DATA1`/`DATA0`) work reliably; (3) moved `CTL[TXSUSPENDTOKENBUSY]` unfreeze and `EPSTALL` clear into `read()` after cancelling stale TX BDs.
   - Added Isochronous endpoint support across both `usb-device` and `embassy-usb` (`ENDPTn[EPHSHK=0]`, `BDT` `DATA0` + `DTS=0`, no STALL).
 - [x] **Hardware validation (`examples/frdm-k20d50m-verify/src/bin/phase6.rs`)**: verified all 6 groups on FRDM-K20D50M including live 9-bit UART loopback (5/5), live 13-bit LIN break detection over loopback, 12/16-bit SPI + CTAR1 + Slave FIFO, MMA8451Q with `FLT=5` + SMBus + 10-bit master/slave, FTM0 Fault Control, and live USB enumeration (`cafe:4026`, `bMaxPacketSize0 = 8`, Isochronous IN EP2 `ENDPT=0x14` `EPHSHK=0`) confirmed via `lsusb -v` on host Linux with 0 post-enumeration resets.
+
+### Phase 7 — Tier-3 Physical Loopback Verification & Regression Sweep — COMPLETE (2026-12-13)
+
+- [x] **Async UART `RIE` IRQ storm bug fixed (`src/uart.rs`)**: Tier-3 physical UART2 loopback caught that `on_uart_rx_tx_interrupt()` left `C2[RIE]` enabled when `RDRF=1`, causing an infinite level-triggered IRQ storm before the awaiting task could read `D`. Fixed to disable `RIE` in the ISR (when not in RX DMA mode) and re-enable `RIE` inside `poll_fn` on `WouldBlock` (matching `TIE`/`TCIE`).
+- [x] **Tier-3 physical jumper-wire verification (`examples/frdm-k20d50m-verify/src/bin/phase7_loopback.rs`)**: verified on FRDM-K20D50M:
+  - External GPIO (`PTD3`→`PTD2`, `J2-10`↔`J2-8`): `PORTD` hardware digital glitch filter, external `PORTD` eDMA (4/4 rising edges, slot 52), and `embedded_hal_async::digital::Wait` live `PORTD` NVIC IRQ.
+  - Physical `SPI0` MOSI→MISO (`PTD2`→`PTD3`): 8-bit blocking, 12-bit LSB-first (`CTAR0`), 16-bit MSB-first (`CTAR1`), async IRQ (`SPI0` vector), and 16-byte full-duplex async eDMA (`DMA0`/`DMA1`).
+  - Physical `UART2` TX→RX (`PTD3`→`PTD2`): blocking `embedded-io`, concurrent async IRQ (`UART2_RX_TX`), simultaneous TX+RX eDMA (slots 7 & 6), and 9-bit frames (`0x1A5`..`0x17E`).
+  - Physical `FTM1_CH1` Input Capture eDMA (`PTC10`→`PTA13`, `J2-1`↔`J2-2`, slot 33): captured live 100 µs edge timestamps (`309` ticks @ 3 MHz) into RAM via eDMA (plus auto-detecting `PTA12`↔`PTA13` PWM→IC and `PTC1`↔`PTC5` I2S0 `TXD0`→`RXD0` / `FTM0`→`LPTMR0_ALT2` when wired).
+- [x] **`embassy-usb-cdc` regression sweep (`examples/embassy-usb-cdc`, `mk20d5,frdm-8mhz`)**: enumerated as `cafe:4020` (`/dev/ttyACM2`) through Beagle 12 and passed bidirectional echo (14 B, 64 B, 150 B) after Phase 6 USB updates.
+- [x] **Full cross-variant check & unit tests**: zero warnings across all 4 `mk20d5`/`mk20d7` default and all-feature builds + `usb::embassy::tests` (4/4 passing).
 
 ---
 
